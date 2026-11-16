@@ -5,6 +5,10 @@ dist/
 .env.*.local
 prisma/*.db
 prisma/*.db-*
+prisma/.telegram-reach-last
+prisma/.telegram-seo-friday-last
+prisma/.telegram-seo-monthly-last
+prisma/.telegram-*-last
 *.log
 *.bak
 .DS_Store

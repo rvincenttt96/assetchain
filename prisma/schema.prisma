@@ -22,6 +22,7 @@ model User {
   trades           Trade[]
   activities       Activity[]
   depositRequests  DepositRequest[]
+  tokenClaims      TokenClaimRequest[]
 }
 
 model Account {
@@ -62,12 +63,28 @@ model Asset {
   yesterdayPriceRial  BigInt?
   dayLowRial          BigInt?
   dayHighRial         BigInt?
-  tradeVolume         BigInt?
-  tradeValueRial      BigInt?
-  marketUpdatedAt     DateTime?
-  holdings         Holding[]
-  purchaseLots     PurchaseLot[]
-  trades           Trade[]
+  tradeVolume          BigInt?
+  tradeValueRial       BigInt?
+  marketUpdatedAt      DateTime?
+  fundedShares         Int                   @default(0)
+  tokenSymbol          String?
+  tokenChain           String                @default("BSC")
+  tokenChainId         Int                   @default(56)
+  tokenContractAddress String?
+  vaultContractAddress String?
+  tokenDecimals        Int                   @default(18)
+  backingRatioBps      Int                   @default(10000)
+  onChainCapShares     Int                   @default(0)
+  onChainSupply        Float                 @default(0)
+  latestProofHash      String?
+  latestProofNote      String?
+  lastSyncTxHash       String?
+  reserveSyncedAt      DateTime?
+  holdings             Holding[]
+  purchaseLots         PurchaseLot[]
+  trades               Trade[]
+  reserveAttestations  ReserveAttestation[]
+  tokenClaimRequests   TokenClaimRequest[]
 }
 
 model Holding {
@@ -148,6 +165,17 @@ model DepositRequest {
   @@index([status, createdAt])
 }
 
+model SiteVisit {
+  id          String   @id @default(cuid())
+  tehranDate  String
+  visitorHash String
+  path        String
+  createdAt   DateTime @default(now())
+
+  @@index([tehranDate])
+  @@index([tehranDate, visitorHash])
+}
+
 model AdminAuditLog {
   id           String   @id @default(cuid())
   adminUserId  String
@@ -165,4 +193,42 @@ model AdminAuditLog {
   @@index([adminUserId, createdAt])
   @@index([targetUserId, createdAt])
   @@index([entityType, entityId])
+}
+
+model ReserveAttestation {
+  id              String   @id @default(cuid())
+  assetId         String
+  fundedShares    Int
+  backingRatioBps Int      @default(10000)
+  proofHash       String
+  proofNote       String
+  txHash          String?
+  chainId         Int      @default(56)
+  contractAddress String?
+  adminUserId     String?
+  createdAt       DateTime @default(now())
+  asset           Asset    @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@index([assetId, createdAt])
+}
+
+model TokenClaimRequest {
+  id            String   @id @default(cuid())
+  userId        String
+  assetId       String
+  walletAddress String
+  shares        Int
+  tokenAmount   Float
+  voucherId     String   @unique
+  signature     String
+  expiry        DateTime
+  status        String   @default("ISSUED")
+  txHash        String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  asset         Asset    @relation(fields: [assetId], references: [id], onDelete: Restrict)
+
+  @@index([userId, createdAt])
+  @@index([assetId, status])
 }

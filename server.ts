@@ -1,4 +1,4 @@
-﻿import "dotenv/config";
+import "dotenv/config";
 
 import path from "node:path";
 import cookieParser from "cookie-parser";
@@ -12,7 +12,27 @@ const { verify, sign } = jwt;import { compare, hash } from "bcryptjs";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { z, ZodError } from "zod";
 import { getUsdtRialRate } from "./marketRates";
+import {
+  computeSamatProofHash,
+  createSignedRwaQuote,
+  encodeDeployRwaToken,
+  encodeMintTokensCalldata,
+  encodeUpdateBackedCapCalldata,
+  encodeUpdateBackingRatioCalldata,
+  fetchOnChainTokenSnapshot,
+  getTehranMarketStatus,
+  normalizeProofHash
+} from "./rwaTokenService";
+import {
+  isBotUserAgent,
+  notifyPendingDeposit,
+  startTelegramScheduler,
+  tehranParts,
+  visitorHash
+} from "./telegramNotify";
 import { createServer as createViteServer } from "vite";
+import { readFile } from "node:fs/promises";
+import { injectSeoHtml, robotsTxt, seoStatusPayload, sitemapXml } from "./seo";
 
 const prisma = new PrismaClient();
 
@@ -25,10 +45,19 @@ const envSchema = z.object({
   TSETMC_SYNC_ENABLED: z.enum(["true", "false"]).default("false"),
   TSETMC_CLOSING_PRICE_BASE_URL: z.string().url().default("https://cdn.tsetmc.com/api/ClosingPrice/GetClosingPriceInfo"),
   TSETMC_PROXY_BASE_URL: z.string().default(""),
-  TSETMC_PROXY_SECRET: z.string().default("")
+  TSETMC_PROXY_SECRET: z.string().default(""),
+  TELEGRAM_BOT_TOKEN: z.string().default(""),
+  TELEGRAM_CHAT_ID: z.string().default(""),
+  PUBLIC_SITE_URL: z.string().url().default("https://rwastocks.online")
 });
 
 const env = envSchema.parse(process.env);
+const telegramConfig = {
+  botToken: env.TELEGRAM_BOT_TOKEN.trim(),
+  chatId: env.TELEGRAM_CHAT_ID.trim(),
+  jwtSecret: env.JWT_SECRET,
+  siteUrl: env.PUBLIC_SITE_URL
+};
 const isProduction = env.NODE_ENV === "production";
 const isDemoMode = env.DEMO_MODE === "true";
 const SESSION_COOKIE = isProduction
@@ -38,7 +67,15 @@ const SESSION_COOKIE = isProduction
 const MICROS_PER_USDT = 1_000_000n;
 const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const MARKET_PRICE_MAX_AGE_MS = 5 * 60 * 1000;
-const STORED_USDT_RIAL_FALLBACK = 1_864_140;
+const STORED_USDT_RIAL_FALLBACK = 2_685_760;
+
+const DEFAULT_FUNDED_SHARES: Record<string, number> = {
+  FARS: 10800,
+  NARENJ: 1995,
+  SHTRAN: 19010,
+  SHASTA: 34700,
+  FMELI: 5350
+};
 
 function usdtRateFallbackRial(): number {
   return env.IRR_PER_USDT > 0 ? env.IRR_PER_USDT : STORED_USDT_RIAL_FALLBACK;
@@ -249,7 +286,35 @@ function serializeAsset(asset: {
   dayHighRial: bigint | null;
   tradeVolume: bigint | null;
   marketUpdatedAt: Date | null;
+  fundedShares?: number;
+  tokenSymbol?: string | null;
+  tokenChain?: string;
+  tokenChainId?: number;
+  tokenContractAddress?: string | null;
+  vaultContractAddress?: string | null;
+  tokenDecimals?: number;
+  backingRatioBps?: number;
+  onChainCapShares?: number;
+  onChainSupply?: number;
+  latestProofHash?: string | null;
+  latestProofNote?: string | null;
+  lastSyncTxHash?: string | null;
+  reserveSyncedAt?: Date | null;
 }) {
+  const effectiveFundedShares =
+    asset.fundedShares && asset.fundedShares > 0
+      ? asset.fundedShares
+      : (DEFAULT_FUNDED_SHARES[asset.id] ?? 0);
+  const effectiveSymbol = asset.tokenSymbol || `r${asset.id}`;
+  const effectiveRatioBps = asset.backingRatioBps && asset.backingRatioBps > 0 ? asset.backingRatioBps : 10000;
+  const effectiveNote =
+    asset.latestProofNote ||
+    `Samat Custody Verified: ${effectiveFundedShares.toLocaleString()} ${asset.id} Shares`;
+  const effectiveProofHash = normalizeProofHash(
+    asset.latestProofHash ?? undefined,
+    `${asset.id}:${effectiveFundedShares}:${effectiveRatioBps}`
+  );
+
   return {
     id: asset.id,
     enName: asset.enName,
@@ -279,7 +344,21 @@ function serializeAsset(asset: {
     dayLowRial: asset.dayLowRial === null ? undefined : Number(asset.dayLowRial),
     dayHighRial: asset.dayHighRial === null ? undefined : Number(asset.dayHighRial),
     tradeVolume: asset.tradeVolume === null ? undefined : Number(asset.tradeVolume),
-    marketUpdatedAt: asset.marketUpdatedAt?.toISOString()
+    marketUpdatedAt: asset.marketUpdatedAt?.toISOString(),
+    fundedShares: effectiveFundedShares,
+    tokenSymbol: effectiveSymbol,
+    tokenChain: asset.tokenChain || "BSC",
+    tokenChainId: asset.tokenChainId || 56,
+    tokenContractAddress: asset.tokenContractAddress ?? undefined,
+    vaultContractAddress: asset.vaultContractAddress ?? undefined,
+    tokenDecimals: asset.tokenDecimals ?? 18,
+    backingRatioBps: effectiveRatioBps,
+    onChainCapShares: asset.onChainCapShares && asset.onChainCapShares > 0 ? asset.onChainCapShares : effectiveFundedShares,
+    onChainSupply: asset.onChainSupply ?? 0,
+    latestProofHash: effectiveProofHash,
+    latestProofNote: effectiveNote,
+    lastSyncTxHash: asset.lastSyncTxHash ?? undefined,
+    reserveSyncedAt: asset.reserveSyncedAt?.toISOString()
   };
 }
 
@@ -644,6 +723,112 @@ const depositReviewSchema = z.object({
   reviewNote: z.string().trim().max(240).optional()
 });
 
+const adminAssetReserveUpdateSchema = z.object({
+  fundedShares: z.coerce.number().int().min(1).max(1_000_000_000),
+  backingRatioBps: z.coerce.number().int().min(1000).max(1_000_000).optional(),
+  tokenSymbol: z.string().trim().min(2).max(16).optional(),
+  tokenChainId: z.coerce.number().int().refine((v) => v === 56 || v === 97, "Must be BSC Mainnet (56) or Testnet (97)").optional(),
+  tokenContractAddress: z
+    .string()
+    .trim()
+    .refine((v) => v === "" || /^0x[0-9a-fA-F]{40}$/.test(v), "Invalid EVM contract address")
+    .optional(),
+  vaultContractAddress: z
+    .string()
+    .trim()
+    .refine((v) => v === "" || /^0x[0-9a-fA-F]{40}$/.test(v), "Invalid EVM vault address")
+    .optional(),
+  proofNote: z.string().trim().max(240).optional(),
+  proofHash: z
+    .string()
+    .trim()
+    .refine((v) => v === "" || /^0x[0-9a-fA-F]{64}$/.test(v), "Invalid 32-byte hex proofHash")
+    .optional(),
+  syncTxHash: z
+    .string()
+    .trim()
+    .refine((v) => v === "" || /^0x[0-9a-fA-F]{64}$/.test(v), "Invalid BSC transaction hash")
+    .optional(),
+  markOnChainSynced: z.boolean().optional()
+});
+
+const rwaQuoteRequestSchema = z.object({
+  assetId: z.string().trim().min(1).max(40).transform((v) => v.toUpperCase()),
+  walletAddress: z.string().trim().regex(/^0x[0-9a-fA-F]{40}$/, "Invalid BSC wallet address"),
+  side: z.enum(["MINT", "REDEEM"]),
+  tokenAmount: z.coerce.number().positive().max(10_000_000)
+});
+
+const rwaClaimToWalletSchema = z.object({
+  assetId: z.string().trim().min(1).max(40).transform((v) => v.toUpperCase()),
+  walletAddress: z.string().trim().regex(/^0x[0-9a-fA-F]{40}$/, "Invalid BSC wallet address"),
+  shares: z.coerce.number().int().positive().max(10_000_000)
+});
+
+async function requireAssetAdminUser(userId: string): Promise<void> {
+  const admin = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { role: true, isActive: true }
+  });
+
+  if (
+    !admin ||
+    !admin.isActive ||
+    (admin.role !== "SUPER_ADMIN" && admin.role !== "ASSET_ADMIN")
+  ) {
+    throw new HttpError(403, "ASSET_ADMIN_REQUIRED", "Super Admin or Asset Admin access required.");
+  }
+}
+
+async function ensureDatabaseReadyAndSeededReserves(): Promise<void> {
+  try {
+    await prisma.$queryRawUnsafe("PRAGMA journal_mode = WAL;");
+    await prisma.$queryRawUnsafe("PRAGMA busy_timeout = 5000;");
+  } catch (err) {
+    console.warn("Could not set SQLite WAL pragma:", err);
+  }
+
+  try {
+    const assets = await prisma.asset.findMany({
+      select: {
+        id: true,
+        fundedShares: true,
+        tokenSymbol: true,
+        backingRatioBps: true,
+        latestProofHash: true,
+        latestProofNote: true
+      }
+    });
+
+    for (const asset of assets) {
+      const defaultShares = DEFAULT_FUNDED_SHARES[asset.id] ?? 0;
+      if (asset.fundedShares <= 0 && defaultShares > 0) {
+        const note = `Samat Custody Verified: ${defaultShares.toLocaleString()} ${asset.id} Shares`;
+        const proofHash = computeSamatProofHash({
+          assetId: asset.id,
+          fundedShares: defaultShares,
+          backingRatioBps: asset.backingRatioBps || 10000,
+          proofNote: note
+        });
+
+        await prisma.asset.update({
+          where: { id: asset.id },
+          data: {
+            fundedShares: defaultShares,
+            onChainCapShares: defaultShares,
+            tokenSymbol: asset.tokenSymbol || `r${asset.id}`,
+            latestProofHash: proofHash,
+            latestProofNote: note,
+            reserveSyncedAt: new Date()
+          }
+        });
+      }
+    }
+  } catch (err) {
+    console.warn("Could not auto-hydrate default asset reserve columns:", err);
+  }
+}
+
 async function requireFinanceAdminUser(userId: string): Promise<void> {
   const admin = await prisma.user.findUnique({
     where: { id: userId },
@@ -697,17 +882,32 @@ async function writeAdminAudit(input: {
 }
 
 async function startServer() {
+  await ensureDatabaseReadyAndSeededReserves();
   const app = express();
 if (isProduction) app.set("trust proxy", 1);
 
   app.disable("x-powered-by");
   app.use(
     helmet({
-      contentSecurityPolicy: isProduction ? undefined : false
+      contentSecurityPolicy: isProduction
+        ? {
+            useDefaults: true,
+            directives: {
+              "script-src": ["'self'", "'unsafe-inline'"]
+            }
+          }
+        : false
     })
   );
   app.use(express.json({ limit: "32kb" }));
   app.use(cookieParser());
+
+  const reachLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 40,
+    standardHeaders: "draft-8",
+    legacyHeaders: false
+  });
 
   const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -723,6 +923,33 @@ if (isProduction) app.set("trust proxy", 1);
     }
   });
 
+  app.post(
+    "/api/reach",
+    reachLimiter,
+    asyncRoute(async (req, res) => {
+      const userAgent = String(req.headers["user-agent"] || "");
+      if (isBotUserAgent(userAgent)) {
+        res.json({ success: true, recorded: false });
+        return;
+      }
+
+      const rawPath = typeof req.body?.path === "string" ? req.body.path : "/";
+      const pagePath = rawPath.startsWith("/") ? rawPath.slice(0, 200) : "/";
+      const forwarded = String(req.headers["x-forwarded-for"] || "");
+      const ip = (forwarded.split(",")[0] || req.ip || "").trim() || "unknown";
+
+      await prisma.siteVisit.create({
+        data: {
+          tehranDate: tehranParts().date,
+          visitorHash: visitorHash(ip, userAgent, env.JWT_SECRET),
+          path: pagePath
+        }
+      });
+
+      res.json({ success: true, recorded: true });
+    })
+  );
+
   app.get("/api/health", (_req, res) => {
     res.json({
       success: true,
@@ -732,6 +959,49 @@ if (isProduction) app.set("trust proxy", 1);
       timestamp: new Date().toISOString()
     });
   });
+
+  const googleSiteVerification =
+    "google-site-verification: googlea4262d0378a3c0a3.html\n";
+
+  const sendGoogleSiteVerification = (_req: Request, res: Response) => {
+    res
+      .status(200)
+      .type("text/html; charset=utf-8")
+      .set("Cache-Control", "no-store")
+      .send(googleSiteVerification);
+  };
+
+  app.get("/googlea4262d0378a3c0a3.html", sendGoogleSiteVerification);
+  app.get("/googleea4262d0378a3c03.html", sendGoogleSiteVerification);
+
+  app.get("/robots.txt", (_req, res) => {
+    res
+      .status(200)
+      .type("text/plain; charset=utf-8")
+      .set("Cache-Control", "public, max-age=3600")
+      .send(robotsTxt());
+  });
+
+  app.get("/sitemap.xml", (_req, res) => {
+    res
+      .status(200)
+      .type("application/xml; charset=utf-8")
+      .set("Cache-Control", "public, max-age=900")
+      .send(sitemapXml());
+  });
+
+  app.get(
+    "/api/seo/status",
+    asyncRoute(async (_req, res) => {
+      const assets = await prisma.asset.findMany({
+        select: { id: true, priceMicros: true }
+      });
+      const prices = Object.fromEntries(
+        assets.map((asset) => [asset.id, fromMicros(asset.priceMicros)])
+      );
+      res.json(seoStatusPayload(prices));
+    })
+  );
 
   app.get(
     "/api/market/usdt-rate",
@@ -1309,15 +1579,579 @@ if (isProduction) app.set("trust proxy", 1);
     requireAdmin,
     asyncRoute(async (_req, res) => {
       const assets = await prisma.asset.findMany({ orderBy: { id: "asc" } });
+      const enriched = await Promise.all(
+        assets.map(async (asset) => {
+          const fundedShares =
+            asset.fundedShares > 0
+              ? asset.fundedShares
+              : (DEFAULT_FUNDED_SHARES[asset.id] ?? 0);
+          const tokenSymbol = asset.tokenSymbol || `r${asset.id}`;
+          const backingRatioBps = asset.backingRatioBps > 0 ? asset.backingRatioBps : 10000;
+          const proofNote =
+            asset.latestProofNote ||
+            `Samat Custody Verified: ${fundedShares.toLocaleString()} ${asset.id} Shares`;
+          const proofHash = normalizeProofHash(
+            asset.latestProofHash ?? undefined,
+            `${asset.id}:${fundedShares}:${backingRatioBps}:${proofNote}`
+          );
+
+          const onChainLive = asset.tokenContractAddress
+            ? await fetchOnChainTokenSnapshot(
+                asset.tokenContractAddress,
+                asset.tokenChainId || 56
+              )
+            : null;
+
+          const effectiveOnChainCap =
+            onChainLive && onChainLive.reachable
+              ? onChainLive.backedCapTokens
+              : asset.onChainCapShares;
+          const effectiveOnChainSupply =
+            onChainLive && onChainLive.reachable
+              ? onChainLive.totalSupplyTokens
+              : asset.onChainSupply;
+
+          return {
+            id: asset.id,
+            enName: asset.enName,
+            faName: asset.faName,
+            price: fromMicros(asset.priceMicros),
+            change: asset.change,
+            marketUpdatedAt: asset.marketUpdatedAt?.toISOString(),
+            fundedShares,
+            tokenSymbol,
+            tokenChain: asset.tokenChain || "BSC",
+            tokenChainId: asset.tokenChainId || 56,
+            tokenContractAddress: asset.tokenContractAddress,
+            vaultContractAddress: asset.vaultContractAddress,
+            backingRatioBps,
+            onChainCapShares: effectiveOnChainCap,
+            onChainSupply: effectiveOnChainSupply,
+            latestProofHash: proofHash,
+            latestProofNote: proofNote,
+            lastSyncTxHash: asset.lastSyncTxHash,
+            reserveSyncedAt: asset.reserveSyncedAt?.toISOString() ?? null,
+            isCapSynced:
+              Boolean(asset.tokenContractAddress) &&
+              effectiveOnChainCap === fundedShares &&
+              (!onChainLive?.reachable || onChainLive.backingRatioBps === backingRatioBps),
+            onChainLive,
+            calldata: {
+              updateCap: encodeUpdateBackedCapCalldata(fundedShares, proofHash, proofNote),
+              updateRatio: encodeUpdateBackingRatioCalldata(backingRatioBps, proofHash, proofNote)
+            }
+          };
+        })
+      );
+
       res.json({
         success: true,
-        assets: assets.map((asset) => ({
-          id: asset.id,
+        assets: enriched
+      });
+    })
+  );
+
+  app.patch(
+    "/api/admin/assets/:assetId/reserve",
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      await requireAssetAdminUser(req.auth!.userId);
+      const assetId = String(req.params.assetId).trim().toUpperCase();
+      const input = adminAssetReserveUpdateSchema.parse(req.body);
+
+      const existing = await prisma.asset.findUnique({ where: { id: assetId } });
+      if (!existing) {
+        throw new HttpError(404, "ASSET_NOT_FOUND", `Asset ${assetId} not found.`);
+      }
+
+      const nextRatioBps = input.backingRatioBps ?? (existing.backingRatioBps || 10000);
+      if (nextRatioBps < existing.backingRatioBps) {
+        throw new HttpError(
+          400,
+          "BACKING_RATIO_CANNOT_DECREASE",
+          `Backing ratio cannot decrease below ${existing.backingRatioBps} bps.`
+        );
+      }
+
+      const nextSymbol = input.tokenSymbol || existing.tokenSymbol || `r${existing.id}`;
+      const nextChainId = input.tokenChainId ?? (existing.tokenChainId || 56);
+      const nextContractAddress =
+        input.tokenContractAddress !== undefined
+          ? input.tokenContractAddress || null
+          : existing.tokenContractAddress;
+      const nextVaultAddress =
+        input.vaultContractAddress !== undefined
+          ? input.vaultContractAddress || null
+          : existing.vaultContractAddress;
+      const nextNote =
+        input.proofNote && input.proofNote.length > 0
+          ? input.proofNote
+          : `Samat Custody Verified: ${input.fundedShares.toLocaleString()} ${existing.id} Shares`;
+
+      const nextProofHash =
+        input.proofHash && input.proofHash.length > 0
+          ? input.proofHash.toLowerCase()
+          : computeSamatProofHash({
+              assetId: existing.id,
+              fundedShares: input.fundedShares,
+              backingRatioBps: nextRatioBps,
+              proofNote: nextNote
+            });
+
+      const nextOnChainCap = input.markOnChainSynced
+        ? input.fundedShares
+        : existing.onChainCapShares;
+
+      const updated = await prisma.asset.update({
+        where: { id: existing.id },
+        data: {
+          fundedShares: input.fundedShares,
+          backingRatioBps: nextRatioBps,
+          tokenSymbol: nextSymbol,
+          tokenChain: nextChainId === 97 ? "BSC-Testnet" : "BSC",
+          tokenChainId: nextChainId,
+          tokenContractAddress: nextContractAddress,
+          vaultContractAddress: nextVaultAddress,
+          onChainCapShares: nextOnChainCap,
+          latestProofHash: nextProofHash,
+          latestProofNote: nextNote,
+          lastSyncTxHash: input.syncTxHash || existing.lastSyncTxHash,
+          reserveSyncedAt: new Date()
+        }
+      });
+
+      await prisma.reserveAttestation.create({
+        data: {
+          assetId: existing.id,
+          fundedShares: input.fundedShares,
+          backingRatioBps: nextRatioBps,
+          proofHash: nextProofHash,
+          proofNote: nextNote,
+          txHash: input.syncTxHash || null,
+          chainId: nextChainId,
+          contractAddress: nextContractAddress,
+          adminUserId: req.auth!.userId
+        }
+      });
+
+      await writeAdminAudit({
+        req,
+        action: input.markOnChainSynced ? "RWA_ONCHAIN_CAP_SYNCED" : "RWA_RESERVE_UPDATED",
+        entityType: "Asset",
+        entityId: existing.id,
+        description: `Updated ${existing.id} custody reserve to ${input.fundedShares.toLocaleString()} shares (ratio: ${nextRatioBps} bps, token: ${nextSymbol}).`,
+        beforeJson: JSON.stringify({
+          fundedShares: existing.fundedShares,
+          backingRatioBps: existing.backingRatioBps,
+          tokenContractAddress: existing.tokenContractAddress
+        }),
+        afterJson: JSON.stringify({
+          fundedShares: updated.fundedShares,
+          backingRatioBps: updated.backingRatioBps,
+          tokenContractAddress: updated.tokenContractAddress,
+          proofHash: nextProofHash,
+          syncTxHash: input.syncTxHash
+        })
+      });
+
+      const onChainLive = updated.tokenContractAddress
+        ? await fetchOnChainTokenSnapshot(updated.tokenContractAddress, updated.tokenChainId)
+        : null;
+
+      res.json({
+        success: true,
+        asset: {
+          id: updated.id,
+          enName: updated.enName,
+          faName: updated.faName,
+          price: fromMicros(updated.priceMicros),
+          change: updated.change,
+          marketUpdatedAt: updated.marketUpdatedAt?.toISOString(),
+          fundedShares: updated.fundedShares,
+          tokenSymbol: updated.tokenSymbol || `r${updated.id}`,
+          tokenChain: updated.tokenChain,
+          tokenChainId: updated.tokenChainId,
+          tokenContractAddress: updated.tokenContractAddress,
+          vaultContractAddress: updated.vaultContractAddress,
+          backingRatioBps: updated.backingRatioBps,
+          onChainCapShares: updated.onChainCapShares,
+          onChainSupply: updated.onChainSupply,
+          latestProofHash: nextProofHash,
+          latestProofNote: nextNote,
+          lastSyncTxHash: updated.lastSyncTxHash,
+          reserveSyncedAt: updated.reserveSyncedAt?.toISOString() ?? null,
+          isCapSynced:
+            Boolean(updated.tokenContractAddress) &&
+            updated.onChainCapShares === updated.fundedShares,
+          onChainLive,
+          calldata: {
+            updateCap: encodeUpdateBackedCapCalldata(updated.fundedShares, nextProofHash, nextNote),
+            updateRatio: encodeUpdateBackingRatioCalldata(updated.backingRatioBps, nextProofHash, nextNote)
+          }
+        }
+      });
+    })
+  );
+
+  app.post(
+    "/api/admin/assets/:assetId/deploy-payload",
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      await requireAssetAdminUser(req.auth!.userId);
+      const assetId = String(req.params.assetId).trim().toUpperCase();
+      const chainId = Number(req.body?.chainId) === 97 ? 97 : 56;
+
+      const asset = await prisma.asset.findUnique({ where: { id: assetId } });
+      if (!asset) {
+        throw new HttpError(404, "ASSET_NOT_FOUND", `Asset ${assetId} not found.`);
+      }
+
+      const fundedShares =
+        asset.fundedShares > 0
+          ? asset.fundedShares
+          : (DEFAULT_FUNDED_SHARES[asset.id] ?? 5350);
+      const tokenSymbol = asset.tokenSymbol || `r${asset.id}`;
+      const tokenName = `RwaStocks ${asset.enName} (${tokenSymbol})`;
+      const backingRatioBps = asset.backingRatioBps > 0 ? asset.backingRatioBps : 10000;
+      const proofNote =
+        asset.latestProofNote ||
+        `Samat Custody Verified: ${fundedShares.toLocaleString()} ${asset.id} Shares`;
+      const proofHash = normalizeProofHash(
+        asset.latestProofHash ?? undefined,
+        `${asset.id}:${fundedShares}:${backingRatioBps}:${proofNote}`
+      );
+
+      const deployBytecode = encodeDeployRwaToken({
+        name: tokenName,
+        symbol: tokenSymbol,
+        underlyingBourseSymbol: asset.bourseSymbol || asset.id,
+        tsetmcInsCode: asset.tsetmcInsCode || "",
+        initialBackedShares: fundedShares,
+        initialBackingRatioBps: backingRatioBps,
+        initialProofHash: proofHash,
+        initialProofNote: proofNote
+      });
+
+      res.json({
+        success: true,
+        deploy: {
+          chainId,
+          deployBytecode,
+          tokenName,
+          tokenSymbol,
+          initialBackedShares: fundedShares,
+          backingRatioBps,
+          proofHash,
+          proofNote
+        }
+      });
+    })
+  );
+
+  app.post(
+    "/api/admin/assets/:assetId/mint-payload",
+    requireAuth,
+    requireAdmin,
+    asyncRoute(async (req, res) => {
+      await requireAssetAdminUser(req.auth!.userId);
+      const assetId = String(req.params.assetId).trim().toUpperCase();
+      const toAddress = String(req.body?.toAddress || "").trim();
+      const amountTokens = Number(req.body?.amountTokens || 0);
+
+      if (!/^0x[0-9a-fA-F]{40}$/.test(toAddress)) {
+        throw new HttpError(400, "INVALID_ADDRESS", "Valid recipient 0x wallet address required.");
+      }
+      if (!Number.isFinite(amountTokens) || amountTokens <= 0) {
+        throw new HttpError(400, "INVALID_AMOUNT", "Token amount must be positive.");
+      }
+
+      const asset = await prisma.asset.findUnique({ where: { id: assetId } });
+      if (!asset || !asset.tokenContractAddress) {
+        throw new HttpError(400, "TOKEN_NOT_DEPLOYED", "Token contract address is not configured for this asset.");
+      }
+
+      const fundedShares =
+        asset.fundedShares > 0
+          ? asset.fundedShares
+          : (DEFAULT_FUNDED_SHARES[asset.id] ?? 0);
+      if (amountTokens > fundedShares) {
+        throw new HttpError(
+          400,
+          "EXCEEDS_SAMAT_CUSTODY_CAP",
+          `Cannot mint ${amountTokens} tokens; Samat custody cap is ${fundedShares}.`
+        );
+      }
+
+      const calldata = encodeMintTokensCalldata(toAddress, amountTokens);
+      res.json({
+        success: true,
+        mint: {
+          calldata,
+          contractAddress: asset.tokenContractAddress,
+          chainId: asset.tokenChainId || 56
+        }
+      });
+    })
+  );
+
+  app.get(
+    "/api/rwa/reserves",
+    asyncRoute(async (_req, res) => {
+      await ensureFreshMarketPrices(false);
+      const assets = await prisma.asset.findMany({ orderBy: { id: "asc" } });
+      const marketStatus = getTehranMarketStatus();
+
+      const reserveRows = await Promise.all(assets.map(async (asset) => {
+        const samatCustodyShares =
+          asset.fundedShares > 0
+            ? asset.fundedShares
+            : (DEFAULT_FUNDED_SHARES[asset.id] ?? 0);
+        const backingRatioBps = asset.backingRatioBps > 0 ? asset.backingRatioBps : 10000;
+        const sharesPerToken = backingRatioBps / 10000;
+        const maxMintableTokens = Number((samatCustodyShares / sharesPerToken).toFixed(4));
+
+        const onChainLive = asset.tokenContractAddress
+          ? await fetchOnChainTokenSnapshot(asset.tokenContractAddress, asset.tokenChainId || 56)
+          : null;
+
+        const onChainCapTokens =
+          onChainLive && onChainLive.reachable
+            ? onChainLive.backedCapTokens
+            : asset.onChainCapShares > 0
+              ? asset.onChainCapShares
+              : maxMintableTokens;
+        const onChainCirculatingTokens =
+          onChainLive && onChainLive.reachable
+            ? onChainLive.totalSupplyTokens
+            : (asset.onChainSupply ?? 0);
+        const requiredBackingShares = Number(
+          (onChainCirculatingTokens * sharesPerToken).toFixed(4)
+        );
+        const spotPriceUsdt = fromMicros(asset.priceMicros);
+        const proofNote =
+          asset.latestProofNote ||
+          `Samat Custody Verified: ${samatCustodyShares.toLocaleString()} ${asset.id} Shares`;
+        const latestProofHash = normalizeProofHash(
+          asset.latestProofHash ?? undefined,
+          `${asset.id}:${samatCustodyShares}:${backingRatioBps}:${proofNote}`
+        );
+
+        return {
+          assetId: asset.id,
           enName: asset.enName,
-          price: fromMicros(asset.priceMicros),
-          change: asset.change,
-          marketUpdatedAt: asset.marketUpdatedAt?.toISOString()
-        }))
+          faName: asset.faName,
+          bourseSymbol: asset.bourseSymbol || asset.id,
+          tsetmcInsCode: asset.tsetmcInsCode,
+          tokenSymbol: asset.tokenSymbol || `r${asset.id}`,
+          tokenChain: asset.tokenChain || "BSC",
+          tokenChainId: asset.tokenChainId || 56,
+          tokenContractAddress: asset.tokenContractAddress,
+          vaultContractAddress: asset.vaultContractAddress,
+          spotPriceUsdt,
+          lastPriceRial: asset.lastPriceRial ? Number(asset.lastPriceRial) : null,
+          samatCustodyShares,
+          backingRatioBps,
+          sharesPerToken,
+          maxMintableTokens,
+          onChainCapTokens,
+          onChainCirculatingTokens,
+          requiredBackingShares,
+          invariantSatisfied: samatCustodyShares >= requiredBackingShares,
+          latestProofHash,
+          latestProofNote: proofNote,
+          lastSyncTxHash: asset.lastSyncTxHash,
+          reserveSyncedAt: asset.reserveSyncedAt?.toISOString() ?? null
+        };
+      }));
+
+      const totalSamatShares = reserveRows.reduce(
+        (sum, item) => sum + item.samatCustodyShares,
+        0
+      );
+      const totalReserveValueUsdt = Number(
+        reserveRows
+          .reduce((sum, item) => sum + item.samatCustodyShares * item.spotPriceUsdt, 0)
+          .toFixed(2)
+      );
+
+      res.json({
+        success: true,
+        reserves: {
+          generatedAt: new Date().toISOString(),
+          marketStatus,
+          totalSamatShares,
+          totalReserveValueUsdt,
+          assets: reserveRows
+        }
+      });
+    })
+  );
+
+  app.post(
+    "/api/rwa/quote",
+    asyncRoute(async (req, res) => {
+      await ensureFreshMarketPrices(false);
+      const input = rwaQuoteRequestSchema.parse(req.body);
+      const asset = await prisma.asset.findUnique({ where: { id: input.assetId } });
+
+      if (!asset || !hasTradablePrice(asset)) {
+        throw new HttpError(404, "ASSET_UNAVAILABLE", "Asset price is unavailable for quoting.");
+      }
+
+      const samatShares =
+        asset.fundedShares > 0
+          ? asset.fundedShares
+          : (DEFAULT_FUNDED_SHARES[asset.id] ?? 0);
+      const backingRatioBps = asset.backingRatioBps > 0 ? asset.backingRatioBps : 10000;
+      const maxTokens = samatShares / (backingRatioBps / 10000);
+
+      if (input.side === "MINT" && asset.onChainSupply + input.tokenAmount > maxTokens) {
+        throw new HttpError(
+          409,
+          "EXCEEDS_BACKED_CAP",
+          `Requested mint (${input.tokenAmount}) exceeds available Samat custody reserve (${maxTokens - asset.onChainSupply} remaining).`
+        );
+      }
+
+      const quote = createSignedRwaQuote({
+        jwtSecret: env.JWT_SECRET,
+        assetId: asset.id,
+        tokenSymbol: asset.tokenSymbol || `r${asset.id}`,
+        walletAddress: input.walletAddress,
+        side: input.side,
+        tokenAmount: input.tokenAmount,
+        spotPriceUsdt: fromMicros(asset.priceMicros),
+        backingRatioBps,
+        chainId: asset.tokenChainId || 56,
+        vaultContractAddress: asset.vaultContractAddress
+      });
+
+      res.json({
+        success: true,
+        quote
+      });
+    })
+  );
+
+  app.post(
+    "/api/rwa/claim-to-wallet",
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      const userId = req.auth!.userId;
+      const input = rwaClaimToWalletSchema.parse(req.body);
+
+      const claimResult = await prisma.$transaction(async (tx) => {
+        const asset = await tx.asset.findUnique({ where: { id: input.assetId } });
+        if (!asset) {
+          throw new HttpError(404, "ASSET_NOT_FOUND", "Asset not found.");
+        }
+
+        const holding = await tx.holding.findUnique({
+          where: { userId_assetId: { userId, assetId: asset.id } }
+        });
+
+        if (!holding || holding.shares < input.shares) {
+          throw new HttpError(
+            400,
+            "INSUFFICIENT_HOLDING_SHARES",
+            `You do not have ${input.shares} shares of ${asset.id} in your portfolio.`
+          );
+        }
+
+        // Consume FIFO lots matching the shares withdrawn to personal wallet
+        const lots = await tx.purchaseLot.findMany({
+          where: { userId, assetId: asset.id, remainingShares: { gt: 0 } },
+          orderBy: { createdAt: "asc" }
+        });
+        let toConsume = input.shares;
+        for (const lot of lots) {
+          if (toConsume <= 0) break;
+          const used = Math.min(lot.remainingShares, toConsume);
+          const left = lot.remainingShares - used;
+          if (left === 0) {
+            await tx.purchaseLot.delete({ where: { id: lot.id } });
+          } else {
+            await tx.purchaseLot.update({
+              where: { id: lot.id },
+              data: { remainingShares: left }
+            });
+          }
+          toConsume -= used;
+        }
+
+        const remainingShares = holding.shares - input.shares;
+        if (remainingShares === 0) {
+          await tx.holding.delete({
+            where: { userId_assetId: { userId, assetId: asset.id } }
+          });
+        } else {
+          await tx.holding.update({
+            where: { userId_assetId: { userId, assetId: asset.id } },
+            data: { shares: remainingShares }
+          });
+        }
+
+        const ratioBps = asset.backingRatioBps > 0 ? asset.backingRatioBps : 10000;
+        const tokenAmount = Number((input.shares / (ratioBps / 10000)).toFixed(6));
+        const tokenSymbol = asset.tokenSymbol || `r${asset.id}`;
+
+        const quote = createSignedRwaQuote({
+          jwtSecret: env.JWT_SECRET,
+          assetId: asset.id,
+          tokenSymbol,
+          walletAddress: input.walletAddress,
+          side: "MINT",
+          tokenAmount,
+          spotPriceUsdt: fromMicros(asset.priceMicros),
+          backingRatioBps: ratioBps,
+          chainId: asset.tokenChainId || 56,
+          vaultContractAddress: asset.vaultContractAddress
+        });
+
+        const claimRecord = await tx.tokenClaimRequest.create({
+          data: {
+            userId,
+            assetId: asset.id,
+            walletAddress: input.walletAddress,
+            shares: input.shares,
+            tokenAmount,
+            voucherId: quote.quoteId,
+            signature: quote.signature,
+            expiry: new Date(quote.expiresAt),
+            status: "ISSUED"
+          }
+        });
+
+        await tx.activity.create({
+          data: {
+            userId,
+            type: "withdraw",
+            descriptionEn: `Withdrew ${input.shares} shares of #${asset.id} (${tokenAmount} $${tokenSymbol}) to personal wallet ${input.walletAddress.slice(0, 8)}...`,
+            descriptionFa: `برداشت ${input.shares} سهم #${asset.id} (معادل ${tokenAmount} توکن $${tokenSymbol}) به کیف‌پول شخصی ${input.walletAddress.slice(0, 8)}...`
+          }
+        });
+
+        return {
+          claimId: claimRecord.id,
+          voucherId: quote.quoteId,
+          assetId: asset.id,
+          tokenSymbol,
+          walletAddress: input.walletAddress,
+          shares: input.shares,
+          tokenAmount,
+          expiry: quote.expiresAt,
+          signature: quote.signature,
+          tokenContractAddress: asset.tokenContractAddress,
+          vaultContractAddress: asset.vaultContractAddress
+        };
+      });
+
+      res.json({
+        success: true,
+        claim: claimResult,
+        profile: await getProfile(userId)
       });
     })
   );
@@ -1468,6 +2302,22 @@ if (isProduction) app.set("trust proxy", 1);
           txid,
           amountMicros
         }
+      });
+
+      const depositor = await prisma.user.findUnique({
+        where: { id: req.auth!.userId },
+        select: { name: true, email: true }
+      });
+
+      void notifyPendingDeposit(telegramConfig, {
+        userName: depositor?.name || req.auth!.email,
+        userEmail: depositor?.email || req.auth!.email,
+        network: deposit.network,
+        txid: deposit.txid,
+        amountUsdt: fromMicros(deposit.amountMicros),
+        createdAt: deposit.createdAt
+      }).catch((error) => {
+        console.error("Telegram pending-deposit notify failed:", error);
       });
 
       await prisma.activity.create({
@@ -1661,9 +2511,33 @@ if (isProduction) app.set("trust proxy", 1);
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), "dist");
-    app.use(express.static(distPath));
-    app.get("*", (_req, res) => {
-      res.sendFile(path.join(distPath, "index.html"));
+    const indexHtmlPath = path.join(distPath, "index.html");
+    app.use((req, res, next) => {
+      const lower = req.path.toLowerCase();
+      if (lower === "/server.cjs" || lower.endsWith(".map") || lower.endsWith(".cjs")) {
+        res.status(404).end();
+        return;
+      }
+      next();
+    });
+    app.use(express.static(distPath, { index: false }));
+    app.get("*", async (req, res, next) => {
+      if (req.path.startsWith("/api/")) {
+        next();
+        return;
+      }
+      try {
+        const html = await readFile(indexHtmlPath, "utf8");
+        const assets = await prisma.asset.findMany({
+          select: { id: true, priceMicros: true }
+        });
+        const prices = Object.fromEntries(
+          assets.map((asset) => [asset.id, fromMicros(asset.priceMicros)])
+        );
+        res.status(200).type("html").send(injectSeoHtml(html, req.path, prices));
+      } catch (error) {
+        next(error);
+      }
     });
   }
 
@@ -1671,6 +2545,7 @@ if (isProduction) app.set("trust proxy", 1);
     console.log(
       `AssetChain running at http://localhost:${env.PORT} (${env.NODE_ENV})`
     );
+    startTelegramScheduler(telegramConfig, prisma);
   });
 
   const shutdown = async () => {

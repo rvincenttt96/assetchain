@@ -34,9 +34,11 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { Asset, PortfolioItem, PurchaseLot, Transaction, Theme, Language, UserActivity } from './types';
 import { FUNDED_SHARES_BY_ASSET_ID, TRANSLATIONS } from './data';
+import { clientDocumentTitle, parsePublicPath, pathForRoute, type PublicTab } from './lib/publicRoutes';
 import LandingPage from './components/LandingPage';
 import BrandMark from './components/BrandMark';
 import AdminPanel from './components/AdminPanel';
+import RwaWalletModal from './components/RwaWalletModal';
 import YieldChart from './components/YieldChart';
 import {
   ApiError,
@@ -62,7 +64,7 @@ const DEPOSIT_ADDRESSES = {
 const AUTH_EVENT_KEY = 'rwa:auth-event';
 const AUTH_FLASH_KEY = 'rwa:auth-flash';
 
-type AppTab = 'home' | 'market' | 'portfolio' | 'wallet' | 'history' | 'support' | 'about' | 'contact' | 'admin';
+type AppTab = 'home' | 'market' | 'portfolio' | 'wallet' | 'history' | 'support' | 'about' | 'whitepaper' | 'contact' | 'admin';
 
 type AfterAuthIntent = {
   tab?: AppTab;
@@ -106,7 +108,9 @@ export default function App() {
   });
 
   // Navigation State
-  const [currentTab, setCurrentTab] = useState<AppTab>('home');
+  const initialRoute = parsePublicPath(window.location.pathname);
+  const [currentTab, setCurrentTabState] = useState<AppTab>(initialRoute.tab);
+  const [routeStockId, setRouteStockId] = useState<string | undefined>(initialRoute.stockId);
   const [marketFilter, setMarketFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -115,6 +119,8 @@ export default function App() {
 
   // Modals & Panels State
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
+  const [isRwaModalOpen, setIsRwaModalOpen] = useState<boolean>(false);
+  const [rwaModalAssetId, setRwaModalAssetId] = useState<string>('FMELI');
   const [authMode, setAuthMode] = useState<'signIn' | 'signUp'>('signIn');
   const [authUsername, setAuthUsername] = useState<string>('');
   const [authName, setAuthName] = useState<string>('');
@@ -130,9 +136,22 @@ export default function App() {
   const [isInfoModalOpen, setIsInfoModalOpen] = useState<boolean>(false);
   const [infoAsset, setInfoAsset] = useState<Asset | null>(null);
 
+  const goTo = (tab: AppTab, options?: { stockId?: string; replace?: boolean }) => {
+    setCurrentTabState(tab);
+    setRouteStockId(tab === 'market' ? options?.stockId : undefined);
+    const path = pathForRoute(tab as PublicTab, tab === 'market' ? options?.stockId : undefined);
+    const method = options?.replace ? 'replaceState' : 'pushState';
+    if (window.location.pathname !== path) {
+      window.history[method]({ tab, stockId: options?.stockId }, '', path);
+    }
+  };
+
+  const setCurrentTab = (tab: AppTab) => goTo(tab);
+
   const handleOpenAssetInfo = (asset: Asset) => {
     setInfoAsset(asset);
     setIsInfoModalOpen(true);
+    goTo('market', { stockId: asset.id });
   };
 
   // Trade Inputs
@@ -170,9 +189,11 @@ export default function App() {
   const [assets, setAssets] = useState<Asset[]>([]);
 
 const platformFundedAssets = Object.entries(FUNDED_SHARES_BY_ASSET_ID)
-  .map(([id, shares]) => {
+  .map(([id, fallbackShares]) => {
     const asset = assets.find(item => item.id === id);
-    return asset ? { asset, shares } : null;
+    if (!asset) return null;
+    const shares = asset.fundedShares && asset.fundedShares > 0 ? asset.fundedShares : fallbackShares;
+    return { asset, shares };
   })
   .filter((item): item is { asset: Asset; shares: number } => item !== null);
 
@@ -210,6 +231,7 @@ const platformFundedUsdt = platformFundedAssets.reduce(
 
   const t = TRANSLATIONS.en;
   const isAdmin = ['SUPER_ADMIN', 'FINANCE_ADMIN', 'ASSET_ADMIN', 'SUPPORT_ADMIN'].includes(currentUser.role);
+  const routeStock = routeStockId ? assets.find((item) => item.id === routeStockId) : undefined;
 
   const applyBackendProfile = (profile: BackendProfile) => {
     setCurrentUser({
@@ -245,6 +267,20 @@ const platformFundedUsdt = platformFundedAssets.reduce(
       root.classList.remove('dark');
     }
   }, [theme]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const route = parsePublicPath(window.location.pathname);
+      setCurrentTabState(route.tab);
+      setRouteStockId(route.stockId);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    document.title = clientDocumentTitle(currentTab, routeStockId);
+  }, [currentTab, routeStockId]);
 
   useEffect(() => {
     try {
@@ -933,6 +969,16 @@ const handleWithdrawSubmit = (e: React.FormEvent) => {
               {t.aboutUs}
             </button>
             <button
+              onClick={() => setCurrentTab('whitepaper')}
+              className={`pb-1 border-b-2 transition-all cursor-pointer ${
+                currentTab === 'whitepaper'
+                  ? 'border-amber-500 text-amber-400 font-extrabold'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Whitepaper
+            </button>
+            <button
               onClick={() => setCurrentTab('contact')}
               className={`pb-1 border-b-2 transition-all cursor-pointer ${
                 currentTab === 'contact'
@@ -947,6 +993,18 @@ const handleWithdrawSubmit = (e: React.FormEvent) => {
 
         {/* Right Controls */}
         <div className="flex items-center gap-2 md:gap-3" dir="ltr">
+          {isLoggedIn && isAdmin && (
+            <button
+              type="button"
+              onClick={() => {
+                setCurrentTab('admin');
+              }}
+              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-amber-500/15 border border-amber-500/40 px-3 text-[11px] font-black text-amber-400 hover:bg-amber-500/25 transition-all cursor-pointer"
+            >
+              <ShieldCheck size={14} />
+              <span>RWA Token Admin</span>
+            </button>
+          )}
 
           {/* Theme Switch (Hidden on mobile, accessible in drawer) */}
           <button
@@ -1171,6 +1229,7 @@ const handleWithdrawSubmit = (e: React.FormEvent) => {
                       ...(isAdmin ? [{ tab: 'admin', label: 'Admin', icon: <LayoutDashboard size={16} /> }] : []),
                     ] : []),
                     { tab: 'about', label: t.aboutUs, icon: <Info size={16} /> },
+                    { tab: 'whitepaper', label: 'Whitepaper', icon: <ShieldCheck size={16} /> },
                     { tab: 'contact', label: t.contactUs, icon: <MessageSquare size={16} /> },
                   ].map(item => {
                     const isActive = currentTab === item.tab;
@@ -1246,8 +1305,16 @@ const handleWithdrawSubmit = (e: React.FormEvent) => {
             >
               <div className="absolute top-0 right-0 w-32 h-32 bg-blue-500/5 rounded-full blur-2xl pointer-events-none"></div>
               <div className="relative z-10">
-                <h1 className="text-xl font-extrabold tracking-tight">{t.topInvestment}</h1>
-                <p className="text-slate-400 text-xs mt-1">{t.tagline}</p>
+                <h1 className="text-xl font-extrabold tracking-tight">
+                  {routeStock
+                    ? `${routeStock.id} — ${routeStock.enName} in USDT`
+                    : 'Iranian stocks priced in USDT'}
+                </h1>
+                <p className="text-slate-400 text-xs mt-1">
+                  {routeStock
+                    ? `${routeStock.descriptionEn || routeStock.enName} Funded supply ${(routeStock.fundedShares ?? FUNDED_SHARES_BY_ASSET_ID[routeStock.id] ?? 0).toLocaleString()} shares.`
+                    : 'Browse FARS, NARENJ, SHTRAN, SHASTA, and FMELI with funded supply and live USDT prices.'}
+                </p>
               </div>
 
               {/* Premium, Interactive Search Bar */}
@@ -1350,7 +1417,7 @@ const handleWithdrawSubmit = (e: React.FormEvent) => {
       )}
 
       {/* Standard Top Stats Banner for other tabs (not home, market, portfolio, wallet, or history) */}
-      {currentTab !== 'home' && currentTab !== 'market' && currentTab !== 'portfolio' && currentTab !== 'wallet' && currentTab !== 'history' && currentTab !== 'about' && currentTab !== 'contact' && currentTab !== 'admin' && (
+      {currentTab !== 'home' && currentTab !== 'market' && currentTab !== 'portfolio' && currentTab !== 'wallet' && currentTab !== 'history' && currentTab !== 'about' && currentTab !== 'whitepaper' && currentTab !== 'contact' && currentTab !== 'admin' && (
         <div className={`px-4 md:px-8 py-6 border-b transition-colors duration-300 ${
           theme === 'dark' ? 'bg-slate-950/40 border-slate-900' : 'bg-slate-100 border-slate-200'
         }`}>
@@ -1470,6 +1537,62 @@ isLoggedIn={isLoggedIn}
               {currentTab === 'market' && (
                 <section className="space-y-6">
 
+                {routeStock && (
+                  <article className={`rounded-3xl border p-5 md:p-6 space-y-4 ${
+                    theme === 'dark' ? 'bg-slate-900/60 border-slate-800' : 'bg-white border-slate-200'
+                  }`}>
+                    <button
+                      type="button"
+                      onClick={() => goTo('market')}
+                      className="text-xs font-bold text-blue-400 hover:text-blue-300 cursor-pointer"
+                    >
+                      ← Back to market
+                    </button>
+                    <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
+                      <div className="space-y-2">
+                        <p className="text-[10px] uppercase tracking-wider font-black text-slate-400">
+                          Symbol {routeStock.id} · {routeStock.category}
+                        </p>
+                        <p className="text-sm text-slate-400 leading-relaxed max-w-2xl">
+                          {routeStock.descriptionEn || routeStock.enName}
+                        </p>
+                        <p className="text-xs text-slate-500">
+                          Price: <span className="font-black text-blue-400">{routeStock.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 })} USDT</span>
+                          {' · '}
+                          Funded supply: <span className="font-black">{(routeStock.fundedShares ?? FUNDED_SHARES_BY_ASSET_ID[routeStock.id] ?? 0).toLocaleString()} shares</span>
+                        </p>
+                      </div>
+                      <div className="flex flex-col sm:flex-row gap-2 shrink-0">
+                        {routeStock.tsetmcUrl && (
+                          <a
+                            href={routeStock.tsetmcUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="py-2.5 px-4 rounded-xl text-xs font-extrabold border border-emerald-500/25 bg-emerald-500/10 text-emerald-400 text-center"
+                          >
+                            TSETMC reference
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!isLoggedIn) {
+                              openAuth('signIn', { tab: 'market', openBuyAssetId: routeStock.id });
+                              return;
+                            }
+                            setSelectedAsset(routeStock);
+                            setBuyAmount('');
+                            setIsBuyModalOpen(true);
+                          }}
+                          className="py-2.5 px-4 rounded-xl text-xs font-extrabold bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+                        >
+                          {t.buyNow}
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                )}
+
                 {/* Filter Tags */}
                 <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-none">
                   {['all', 'metals', 'pharma', 'petro', 'investment'].map(cat => (
@@ -1533,9 +1656,15 @@ isLoggedIn={isLoggedIn}
                           </div>
 
                           <div className="z-10">
-                            <h3 className={`text-lg font-bold tracking-tight ${theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
-                              {asset.enName}
-                            </h3>
+                            <button
+                              type="button"
+                              onClick={() => goTo('market', { stockId: asset.id })}
+                              className="text-start cursor-pointer"
+                            >
+                              <h3 className={`text-lg font-bold tracking-tight ${theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
+                                {asset.enName}
+                              </h3>
+                            </button>
                             <p className="text-[10px] text-slate-400 mt-0.5 line-clamp-2">
                               {asset.descriptionEn || 'Selected Iranian listed company.'}
                             </p>
@@ -1564,7 +1693,7 @@ isLoggedIn={isLoggedIn}
 
                           <div className="flex items-center justify-between rounded-xl border border-slate-800/40 px-3 py-2 text-xs">
                             <span className="text-slate-400">Supply</span>
-                            <span className="font-black text-blue-500">{(FUNDED_SHARES_BY_ASSET_ID[asset.id] ?? 0).toLocaleString()} shares</span>
+                            <span className="font-black text-blue-500">{(asset.fundedShares ?? FUNDED_SHARES_BY_ASSET_ID[asset.id] ?? 0).toLocaleString()} shares</span>
                           </div>
 
                           {/* TSETMC Bourse Badge/Link if applicable */}
@@ -1580,6 +1709,33 @@ isLoggedIn={isLoggedIn}
                               <span>{`Stock Reference (${asset.id})`}</span>
                               <ExternalLink size={12} />
                             </a>
+                          )}
+
+                          {asset.id === 'FMELI' && (
+                            <div className="grid grid-cols-2 gap-2">
+                              <a
+                                href="https://pancakeswap.finance/swap?inputCurrency=0x55d398326f99059fF775485246999027B3197955&outputCurrency=0x18bdf9e47531e05bdc9dffc047cbaffd55d998b3&chain=bsc"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                className="py-2 px-2.5 bg-amber-500/15 hover:bg-amber-500/25 text-amber-400 border border-amber-500/35 rounded-xl text-[11px] font-black transition-all flex items-center justify-center gap-1.5"
+                              >
+                                <Coins size={13} />
+                                <span>{lang === 'fa' ? 'معامله در PancakeSwap' : 'Trade on PancakeSwap'}</span>
+                                <ExternalLink size={11} />
+                              </a>
+                              <a
+                                href="https://bscscan.com/address/0xf8e39535afc5220fb06936e5c27177f7462e70fe"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                className="py-2 px-2.5 bg-blue-500/10 hover:bg-blue-500/20 text-blue-400 border border-blue-500/30 rounded-xl text-[11px] font-black transition-all flex items-center justify-center gap-1.5"
+                              >
+                                <ShieldCheck size={13} />
+                                <span>{lang === 'fa' ? 'استخر نقدینگی ($rFMELI)' : '$rFMELI Pool (BSC)'}</span>
+                                <ExternalLink size={11} />
+                              </a>
+                            </div>
                           )}
 
                           {/* Order Trigger & Info Action */}
@@ -2486,7 +2642,7 @@ isLoggedIn={isLoggedIn}
               <section className="space-y-6 animate-fade-in">
                 <div>
                   <h1 className="text-2xl font-extrabold tracking-tight">
-                    {lang === 'fa' ? 'درباره RWA' : 'About RWA'}
+                    About RwaStocks
                   </h1>
                   <p className="text-slate-400 text-xs mt-1">
                     {lang === 'fa' ? 'نسل بعدی مالکیت دارایی‌های واقعی روی زنجیره' : 'The next generation of real-world asset ownership'}
@@ -2554,6 +2710,218 @@ isLoggedIn={isLoggedIn}
                       ? 'هدف ما ایجاد بستری امن و عادلانه برای دسترسی همگانی به دارایی‌های باثبات جهانی است. ما با ادغام فناوری پیشرفته بلاکچین و قوانین شفاف مالی، بستری ایجاد کرده‌ایم تا نقدینگی و امنیت در بالاترین سطح ممکن در اختیار سرمایه‌گذاران خرد قرار گیرد.'
                       : 'Our mission is to provide a focused interface for selected Iranian shares with funded supply, USDT pricing, company information, and backend-validated trading.'}
                   </p>
+                  <div className="pt-2 flex flex-wrap gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setCurrentTab('whitepaper')}
+                      className="inline-flex items-center gap-2 rounded-xl bg-amber-500 hover:bg-amber-400 px-4 py-2.5 text-xs font-black text-slate-950 transition-all cursor-pointer"
+                    >
+                      <ShieldCheck size={15} />
+                      <span>Read Institutional Whitepaper v1.0</span>
+                    </button>
+                    <a
+                      href="/RwaStocks-Whitepaper.pdf"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-2 rounded-xl border border-blue-500/40 bg-blue-500/15 hover:bg-blue-500/25 px-4 py-2.5 text-xs font-black text-blue-400 transition-all"
+                    >
+                      <ExternalLink size={14} />
+                      <span>Download Whitepaper (PDF)</span>
+                    </a>
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {/* View 6.5: Institutional Technical Whitepaper */}
+            {currentTab === 'whitepaper' && (
+              <section className="space-y-8 animate-fade-in">
+                {/* Hero Banner */}
+                <div className="rounded-3xl border border-blue-500/30 bg-gradient-to-br from-slate-950 via-slate-900 to-blue-950/60 p-6 md:p-10 text-white shadow-2xl space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <span className="inline-flex items-center gap-2 rounded-full border border-amber-500/40 bg-amber-500/15 px-3.5 py-1 text-[11px] font-black uppercase tracking-wider text-amber-400">
+                      <ShieldCheck size={14} />
+                      Institutional Technical Whitepaper • v1.0 (Live Mainnet)
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <a
+                        href="/RwaStocks-Whitepaper.pdf"
+                        download="RwaStocks-Whitepaper.pdf"
+                        className="inline-flex items-center gap-2 rounded-xl bg-amber-500 hover:bg-amber-400 px-4 py-2.5 text-xs font-black text-slate-950 shadow-lg transition-all"
+                      >
+                        <ExternalLink size={14} />
+                        <span>Download Official PDF</span>
+                      </a>
+                      <a
+                        href="https://pancakeswap.finance/swap?inputCurrency=0x55d398326f99059fF775485246999027B3197955&outputCurrency=0x18bdf9e47531e05bdc9dffc047cbaffd55d998b3&chain=bsc"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2.5 text-xs font-black text-white shadow-lg transition-all"
+                      >
+                        <Coins size={14} />
+                        <span>Trade $rFMELI on PancakeSwap</span>
+                      </a>
+                    </div>
+                  </div>
+
+                  <h1 className="text-2xl md:text-4xl font-black tracking-tight leading-tight">
+                    RwaStocks: Custody-Backed Tokenization of Iranian Blue-Chip Equities ($rFMELI) on BNB Smart Chain
+                  </h1>
+                  <p className="text-xs md:text-sm text-slate-300 leading-relaxed max-w-4xl">
+                    A hybrid Real-World Asset (RWA) protocol bridging verified Central Securities Depository (Samat) equity custody with permissionless BEP-20 smart contracts, dual-source USDT/IRR price feeds, accumulating corporate action ratios, and PancakeSwap v3 concentrated liquidity.
+                  </p>
+                </div>
+
+                {/* Section 1 & 2: Executive Thesis & Live Registry */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                  <div className={`lg:col-span-5 p-6 rounded-3xl border space-y-4 ${
+                    theme === 'dark' ? 'bg-slate-900/60 border-slate-800' : 'bg-white border-slate-200'
+                  }`}>
+                    <h2 className="text-sm font-black uppercase tracking-wider text-blue-400">
+                      1. Executive Summary &amp; Macro Thesis
+                    </h2>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      The Tehran Stock Exchange (TSE) hosts major industrial, petrochemical, and metals producers in the Middle East—recently highlighted by Bloomberg’s <em>Odd Lots</em> coverage comparing its structural valuation and access asymmetry to early-stage digital asset markets.
+                    </p>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      <strong>RwaStocks (rwastocks.online)</strong> resolves legacy T+2 banking friction, local currency (IRR) complexity, and restricted trading hours by introducing a 1:1 custody-backed tokenization standard on <strong>BNB Smart Chain (Chain ID: 56)</strong>. Every circulating token is strictly bounded by physical shares held in verified Samat brokerage custody, priced natively in <strong>USDT</strong>, and tradable 24/7 on <strong>PancakeSwap v3</strong>.
+                    </p>
+                    <div className="pt-2 grid grid-cols-1 gap-2.5 text-xs">
+                      <div className="p-3 rounded-2xl border border-slate-800 bg-slate-950/60">
+                        <span className="font-black text-emerald-400 block">100% Samat Custody Backing</span>
+                        <span className="text-slate-400 text-[11px]">Hard on-chain <code className="text-slate-200">backedSupplyCap</code> prevents unbacked token minting.</span>
+                      </div>
+                      <div className="p-3 rounded-2xl border border-slate-800 bg-slate-950/60">
+                        <span className="font-black text-amber-400 block">Pure BEP-20 + EIP-2612 Permit</span>
+                        <span className="text-slate-400 text-[11px]">0% transfer tax and zero whitelist locks for seamless DEX &amp; CEX compatibility.</span>
+                      </div>
+                      <div className="p-3 rounded-2xl border border-slate-800 bg-slate-950/60">
+                        <span className="font-black text-blue-400 block">Accumulating Corporate Actions</span>
+                        <span className="text-slate-400 text-[11px]">Dividends (DPS) and bonus shares increment <code className="text-slate-200">backingRatioBps</code> without rebasing balances.</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className={`lg:col-span-7 p-6 rounded-3xl border space-y-4 ${
+                    theme === 'dark' ? 'bg-slate-900/60 border-slate-800' : 'bg-white border-slate-200'
+                  }`}>
+                    <h2 className="text-sm font-black uppercase tracking-wider text-amber-400">
+                      2. Verified On-Chain Mainnet Registry ($rFMELI Pilot)
+                    </h2>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs border-collapse">
+                        <tbody className="divide-y divide-slate-800/70">
+                          <tr>
+                            <td className="py-2.5 font-bold text-slate-400">Token Name &amp; Ticker</td>
+                            <td className="py-2.5 font-mono font-bold">RwaStocks National Iranian Copper ($rFMELI)</td>
+                          </tr>
+                          <tr>
+                            <td className="py-2.5 font-bold text-slate-400">Underlying Equity</td>
+                            <td className="py-2.5 font-mono">National Iranian Copper Industries (FMELI • TSETMC: 35425587644337450)</td>
+                          </tr>
+                          <tr>
+                            <td className="py-2.5 font-bold text-slate-400">Network &amp; Standard</td>
+                            <td className="py-2.5 font-mono">BNB Smart Chain Mainnet (Chain ID: 56) • BEP-20 (18 Decimals)</td>
+                          </tr>
+                          <tr>
+                            <td className="py-2.5 font-bold text-slate-400">$rFMELI Contract Address</td>
+                            <td className="py-2.5 font-mono text-emerald-400 break-all">
+                              <a href="https://bscscan.com/token/0x18bdf9e47531e05bdc9dffc047cbaffd55d998b3" target="_blank" rel="noreferrer" className="hover:underline inline-flex items-center gap-1">
+                                0x18bdf9e47531e05bdc9dffc047cbaffd55d998b3 <ExternalLink size={11} />
+                              </a>
+                            </td>
+                          </tr>
+                          <tr>
+                            <td className="py-2.5 font-bold text-slate-400">PancakeSwap v3 Pool (0.25%)</td>
+                            <td className="py-2.5 font-mono text-blue-400 break-all">
+                              <a href="https://bscscan.com/address/0xf8e39535afc5220fb06936e5c27177f7462e70fe" target="_blank" rel="noreferrer" className="hover:underline inline-flex items-center gap-1">
+                                0xf8e39535afc5220fb06936e5c27177f7462e70fe <ExternalLink size={11} />
+                              </a>
+                            </td>
+                          </tr>
+                          <tr>
+                            <td className="py-2.5 font-bold text-slate-400">Deployment Tx Hash</td>
+                            <td className="py-2.5 font-mono text-slate-300 break-all">
+                              <a href="https://bscscan.com/tx/0xe7b1c3be0a047f88e5f62c7280b1f99f3d40c1f2d29f8dfb0a8d231d9c0aaf58" target="_blank" rel="noreferrer" className="hover:underline inline-flex items-center gap-1">
+                                0xe7b1c3be0a047f88e5f62c7280b1f99f3d40c1f2d29f8dfb0a8d231d9c0aaf58 <ExternalLink size={11} />
+                              </a>
+                            </td>
+                          </tr>
+                          <tr>
+                            <td className="py-2.5 font-bold text-slate-400">Samat Custody &amp; Hard Cap</td>
+                            <td className="py-2.5 font-mono text-amber-400 font-bold">5,350 FMELI Shares = 5,350.00 $rFMELI (1:1 Ratio)</td>
+                          </tr>
+                          <tr>
+                            <td className="py-2.5 font-bold text-slate-400">Keccak-256 PoR Attestation</td>
+                            <td className="py-2.5 font-mono text-[11px] text-emerald-400 break-all">0x0929b8e49e83ed0c0c8883b8cbd6b92ebca706df3c538951ac87b588398d4d1b</td>
+                          </tr>
+                          <tr>
+                            <td className="py-2.5 font-bold text-slate-400">Public Reserve Oracle API</td>
+                            <td className="py-2.5 font-mono">
+                              <a href="/api/rwa/reserves" target="_blank" rel="noreferrer" className="text-blue-400 hover:underline inline-flex items-center gap-1">
+                                https://rwastocks.online/api/rwa/reserves <ExternalLink size={11} />
+                              </a>
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Section 3, 4 & 5: Mathematical PoR, Dual-Oracle Pricing & Corporate Actions */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                  <div className={`p-6 rounded-3xl border space-y-3 ${
+                    theme === 'dark' ? 'bg-slate-900/60 border-slate-800' : 'bg-white border-slate-200'
+                  }`}>
+                    <h3 className="text-xs font-black uppercase tracking-wider text-emerald-400">
+                      3. Proof-of-Reserve Invariant
+                    </h3>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      <code className="text-emerald-400">RwaStockToken.sol</code> enforces a strict state-level cap check on every mint operation, guaranteeing that circulating tokens never exceed verified Samat brokerage custody:
+                    </p>
+                    <pre className="p-3 rounded-xl bg-slate-950 border border-slate-800 font-mono text-[10px] text-emerald-400 overflow-x-auto">
+{`totalSupply() <= backedSupplyCap
+requiredBackingShares() =
+  (totalSupply * backingRatioBps)
+  / (1e18 * 10000) <= S_custody`}
+                    </pre>
+                  </div>
+
+                  <div className={`p-6 rounded-3xl border space-y-3 ${
+                    theme === 'dark' ? 'bg-slate-900/60 border-slate-800' : 'bg-white border-slate-200'
+                  }`}>
+                    <h3 className="text-xs font-black uppercase tracking-wider text-blue-400">
+                      4. Dual-Oracle USDT Pricing
+                    </h3>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      Live TSETMC Rial equity prices are normalized into USDT using a dual-exchange FX feed (Nobitex &amp; Wallex) with automatic off-hours spread protection (0.50% active session vs. 2.00% off-hours shield):
+                    </p>
+                    <pre className="p-3 rounded-xl bg-slate-950 border border-slate-800 font-mono text-[10px] text-blue-400 overflow-x-auto">
+{`P_USDT = (P_TSETMC_IRR / FX_Median)
+         * (backingRatioBps / 10000)
+// 1 $rFMELI ≈ 0.01078 USDT
+// 1 USDT ≈ 92.76 $rFMELI`}
+                    </pre>
+                  </div>
+
+                  <div className={`p-6 rounded-3xl border space-y-3 ${
+                    theme === 'dark' ? 'bg-slate-900/60 border-slate-800' : 'bg-white border-slate-200'
+                  }`}>
+                    <h3 className="text-xs font-black uppercase tracking-wider text-amber-400">
+                      5. Accumulating Dividends &amp; Splits
+                    </h3>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      To preserve compatibility with PancakeSwap v3 concentrated liquidity, tokens never rebase. Cash dividends (DPS) and bonus shares increment <code className="text-amber-400">backingRatioBps</code>:
+                    </p>
+                    <pre className="p-3 rounded-xl bg-slate-950 border border-slate-800 font-mono text-[10px] text-amber-400 overflow-x-auto">
+{`updateBackingRatio(
+  newRatioBps, // >= backingRatioBps
+  proofHash,
+  proofNote
+)`}
+                    </pre>
+                  </div>
                 </div>
               </section>
             )}
@@ -2563,7 +2931,7 @@ isLoggedIn={isLoggedIn}
               <section className="space-y-6">
                 <div>
                   <h1 className="text-2xl font-extrabold tracking-tight">
-                    {lang === 'fa' ? 'ارتباط با ما' : 'Contact Us'}
+                    Contact RwaStocks
                   </h1>
                   <p className="text-slate-400 text-xs mt-1">
                     {lang === 'fa' ? 'پاسخگویی سریع و پشتیبانی ۲۴ ساعته در تمامی روزهای هفته' : '24/7 global coverage and secure ticket submission'}
@@ -2861,6 +3229,45 @@ isLoggedIn={isLoggedIn}
               >
                 Buy
               </button>
+
+              {selectedAsset.id === 'FMELI' && (
+                <div className="pt-2 border-t border-slate-800/60 space-y-2">
+                  <a
+                    href="https://pancakeswap.finance/swap?inputCurrency=0x55d398326f99059fF775485246999027B3197955&outputCurrency=0x18bdf9e47531e05bdc9dffc047cbaffd55d998b3&chain=bsc"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full py-2.5 px-3 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-400 text-xs font-black flex items-center justify-center gap-2 transition-all"
+                  >
+                    <Coins size={14} />
+                    <span>
+                      {lang === 'fa'
+                        ? 'خرید مستقیم آن‌چین $rFMELI در PancakeSwap (Web3)'
+                        : 'Buy $rFMELI On-Chain on PancakeSwap (Web3)'}
+                    </span>
+                    <ExternalLink size={13} />
+                  </a>
+                  <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 px-1">
+                    <a
+                      href="https://bscscan.com/token/0x18bdf9e47531e05bdc9dffc047cbaffd55d998b3"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-emerald-400 hover:underline flex items-center gap-1"
+                    >
+                      <span>Contract: 0x18bd…98b3</span>
+                      <ExternalLink size={10} />
+                    </a>
+                    <a
+                      href="https://bscscan.com/address/0xf8e39535afc5220fb06936e5c27177f7462e70fe"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-blue-400 hover:underline flex items-center gap-1"
+                    >
+                      <span>Pool: 0xf8e3…70fe</span>
+                      <ExternalLink size={10} />
+                    </a>
+                  </div>
+                </div>
+              )}
             </form>
           </div>
         </div>
@@ -3142,8 +3549,35 @@ isLoggedIn={isLoggedIn}
 
                 <div className="flex items-center justify-between rounded-xl border border-slate-800/40 px-3 py-2 text-xs">
                   <span className="text-slate-400">Supply</span>
-                  <span className="font-black text-blue-400">{(FUNDED_SHARES_BY_ASSET_ID[infoAsset.id] ?? 0).toLocaleString()} shares</span>
+                  <span className="font-black text-blue-400">{(infoAsset.fundedShares ?? FUNDED_SHARES_BY_ASSET_ID[infoAsset.id] ?? 0).toLocaleString()} shares</span>
                 </div>
+
+                {infoAsset.id === 'FMELI' && (
+                  <div className="pt-2 space-y-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <a
+                        href="https://pancakeswap.finance/swap?inputCurrency=0x55d398326f99059fF775485246999027B3197955&outputCurrency=0x18bdf9e47531e05bdc9dffc047cbaffd55d998b3&chain=bsc"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="py-2.5 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center justify-center gap-1.5 transition-all"
+                      >
+                        <Coins size={14} />
+                        <span>{lang === 'fa' ? 'معامله مستقیم $rFMELI در PancakeSwap' : 'Trade $rFMELI on PancakeSwap'}</span>
+                        <ExternalLink size={13} />
+                      </a>
+                      <a
+                        href="https://bscscan.com/address/0xf8e39535afc5220fb06936e5c27177f7462e70fe"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="py-2.5 px-3 rounded-xl border border-blue-500/40 bg-blue-500/15 hover:bg-blue-500/25 text-blue-400 text-xs font-black flex items-center justify-center gap-1.5 transition-all"
+                      >
+                        <ShieldCheck size={14} />
+                        <span>{lang === 'fa' ? 'مشاهده استخر نقدینگی در BscScan' : 'View Liquidity Pool on BscScan'}</span>
+                        <ExternalLink size={13} />
+                      </a>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -3353,6 +3787,17 @@ isLoggedIn={isLoggedIn}
 
         </div>
       </footer>
+
+      <RwaWalletModal
+        isOpen={isRwaModalOpen}
+        onClose={() => setIsRwaModalOpen(false)}
+        theme={theme}
+        lang={lang}
+        initialAssetId={rwaModalAssetId}
+        isLoggedIn={isLoggedIn}
+        portfolio={myPortfolio}
+        onProfileUpdate={applyBackendProfile}
+      />
 
       </div>
     </div>

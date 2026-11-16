@@ -17,5 +17,5 @@
       "@/*": ["./*"]
     }
   },
-  "include": ["src", "server.ts", "prisma", "vite.config.ts"]
+  "include": ["src", "server.ts", "seo.ts", "telegramNotify.ts", "prisma", "vite.config.ts"]
 }

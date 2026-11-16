@@ -1,0 +1,99 @@
+{
+  "name": "RwaStocks SEO — Monthly Audit",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 1 * *"
+            }
+          ]
+        }
+      },
+      "id": "d00596d7-a2b3-4476-0590-seo-month-cron",
+      "name": "1st of month 09:00 Tehran",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "siteUrl",
+              "name": "siteUrl",
+              "value": "https://rwastocks.online",
+              "type": "string"
+            },
+            {
+              "id": "telegramChatId",
+              "name": "telegramChatId",
+              "value": "-1003979770367",
+              "type": "string"
+            },
+            {
+              "id": "telegramBotToken",
+              "name": "telegramBotToken",
+              "value": "",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "e116a7e8-b3c4-4587-16a1-seo-month-cfg",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const site = String($json.siteUrl || 'https://rwastocks.online').replace(/\\/+$/, '');\nconst token = String($json.telegramBotToken || '');\nconst chatId = String($json.telegramChatId || '');\nconst publicPaths = ['/', '/market', '/about', '/contact', '/stocks/fars', '/stocks/narenj', '/stocks/shtran', '/stocks/shasta', '/stocks/fmeli'];\nconst privatePaths = ['/portfolio', '/wallet', '/history', '/admin'];\nconst checks = [];\n\nasync function get(path) {\n  const res = await this.helpers.httpRequest({\n    method: 'GET',\n    url: site + path,\n    returnFullResponse: true,\n    ignoreHttpStatusErrors: true,\n    headers: { 'User-Agent': 'RwaStocks-n8n-SEO/1.0' }\n  });\n  const body = typeof res.body === 'string' ? res.body : JSON.stringify(res.body ?? '');\n  return { path, status: res.statusCode, body, bytes: body.length };\n}\n\nconst robots = await get('/robots.txt');\nconst sitemap = await get('/sitemap.xml');\nconst statusApi = await get('/api/seo/status');\n\nchecks.push({ name: 'robots.txt is text', ok: robots.status === 200 && /User-agent:/i.test(robots.body) && !robots.body.includes('<div id=\"root\">') });\nchecks.push({ name: 'robots disallows account URLs', ok: /Disallow:\\s*\\/portfolio/i.test(robots.body) && /Disallow:\\s*\\/api\\//i.test(robots.body) });\nchecks.push({ name: 'sitemap is XML', ok: sitemap.status === 200 && sitemap.body.includes('<urlset') && sitemap.body.includes('/stocks/fars') });\nchecks.push({ name: 'private URLs stay out of sitemap', ok: !/\\/portfolio|\\/wallet|\\/admin/.test(sitemap.body) });\nchecks.push({ name: '/api/seo/status is live', ok: statusApi.status === 200 && /\"success\":\\s*true/.test(statusApi.body) });\n\nfor (const path of publicPaths) {\n  const page = await get(path);\n  const title = (page.body.match(/<title>([\\s\\S]*?)<\\/title>/i) || [])[1]?.trim() || '';\n  const canonical = (page.body.match(/rel=[\"']canonical[\"'][^>]*href=[\"']([^\"']+)/i) || page.body.match(/href=[\"']([^\"']+)[\"'][^>]*rel=[\"']canonical[\"']/i) || [])[1] || '';\n  const hasJsonLd = /application\\/ld\\+json/i.test(page.body);\n  const hasH1 = /<h1[\\s>]/i.test(page.body);\n  const ogImage = /og:image[^>]+https:\\/\\//i.test(page.body);\n  const thinSpa = page.body.includes('id=\"root\"') && !page.body.includes('id=\"seo-prerender\"') && page.bytes < 1500;\n  checks.push({ name: `${path} prerendered`, ok: page.status === 200 && !thinSpa && Boolean(title) && hasH1 });\n  checks.push({ name: `${path} absolute canonical`, ok: canonical.startsWith('http') });\n  checks.push({ name: `${path} JSON-LD`, ok: hasJsonLd });\n  checks.push({ name: `${path} absolute og:image`, ok: ogImage });\n  checks.push({ name: `${path} title length`, ok: title.length >= 20 && title.length <= 70 });\n}\n\nfor (const path of privatePaths) {\n  const page = await get(path);\n  checks.push({ name: `${path} noindex`, ok: /noindex/i.test(page.body) });\n}\n\nconst failed = checks.filter((item) => !item.ok);\nconst lines = [\n  '🧹 <b>RwaStocks SEO monthly audit</b>',\n  site,\n  '',\n  '<b>Technical checklist</b>',\n  ...checks.map((item) => `${item.ok ? '✅' : '❌'} ${item.name}`),\n  '',\n  '<b>Operator actions</b>',\n  '1. Confirm sitemap is submitted in GSC.',\n  '2. Inspect the five /stocks/* URLs with URL Inspection.',\n  '3. Ignore Scamadviser / spam-directory links. Do not disavow yet.',\n  '4. Keep English-only metadata. No Persian community pages.',\n  '',\n  failed.length ? `Failed: ${failed.length} check(s).` : 'No failed checks this month.'\n];\n\nreturn [{\n  json: {\n    siteUrl: site,\n    telegramBotToken: token,\n    telegramChatId: chatId,\n    ok: failed.length === 0,\n    failedCount: failed.length,\n    checks,\n    message: lines.join('\\n')\n  }\n}];"
+      },
+      "id": "f227b8f9-c4d5-4698-27b2-seo-month-audit",
+      "name": "Run monthly audit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [720, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{ $json.telegramBotToken }}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $json.telegramChatId, text: $json.message, parse_mode: 'HTML', disable_web_page_preview: true }) }}",
+        "options": {}
+      },
+      "id": "a338c90a-d5e6-47a9-38c3-seo-month-tg",
+      "name": "Send Telegram audit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [960, 300]
+    }
+  ],
+  "connections": {
+    "1st of month 09:00 Tehran": {
+      "main": [[{ "node": "Config", "type": "main", "index": 0 }]]
+    },
+    "Config": {
+      "main": [[{ "node": "Run monthly audit", "type": "main", "index": 0 }]]
+    },
+    "Run monthly audit": {
+      "main": [[{ "node": "Send Telegram audit", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Tehran"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

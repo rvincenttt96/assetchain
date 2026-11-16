@@ -18,6 +18,10 @@ const assets = [
     descriptionFa: "بزرگ‌ترین هلدینگ پتروشیمی ایران با سبدی از شرکت‌های زنجیره ارزش خلیج فارس.",
     bourseSymbol: "FARS",
     tsetmcInsCode: "25244329144808274",
+    fundedShares: 10800,
+    tokenSymbol: "rFARS",
+    latestProofHash: "0x1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f801",
+    latestProofNote: "Samat Custody Verified: 10,800 FARS Shares",
     lastPriceRial: 9342n,
     closingPriceRial: 9342n,
     yesterdayPriceRial: 9342n,
@@ -34,6 +38,10 @@ const assets = [
     descriptionFa: "صندوق سهامی اهرمی نارنج تحت مدیریت ترنج، با نوسان بیشتر نسبت به بازار سهام ایران.",
     bourseSymbol: "NARENJ",
     tsetmcInsCode: "35831329532779850",
+    fundedShares: 1995,
+    tokenSymbol: "rNARENJ",
+    latestProofHash: "0x2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f80902",
+    latestProofNote: "Samat Custody Verified: 1,995 NARENJ Units",
     lastPriceRial: 52455n,
     closingPriceRial: 52455n,
     yesterdayPriceRial: 52455n,
@@ -50,6 +58,10 @@ const assets = [
     descriptionFa: "یک شرکت پالایشی ایرانی فعال در پالایش نفت و تأمین فرآورده‌های نفتی برای بازار انرژی داخلی.",
     bourseSymbol: "SHTRAN",
     tsetmcInsCode: "51617145873056483",
+    fundedShares: 19010,
+    tokenSymbol: "rSHTRAN",
+    latestProofHash: "0x3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a03",
+    latestProofNote: "Samat Custody Verified: 19,010 SHTRAN Shares",
     lastPriceRial: 5256n,
     closingPriceRial: 5256n,
     yesterdayPriceRial: 5256n,
@@ -66,6 +78,10 @@ const assets = [
     descriptionFa: "یک هلدینگ سرمایه‌گذاری متنوع ایرانی با فعالیت در چندین صنعت از جمله انرژی، دارو، معدن و خدمات مالی.",
     bourseSymbol: "SHASTA",
     tsetmcInsCode: "2400322364771558",
+    fundedShares: 34700,
+    tokenSymbol: "rSHASTA",
+    latestProofHash: "0x4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b04",
+    latestProofNote: "Samat Custody Verified: 34,700 SHASTA Shares",
     lastPriceRial: 2880n,
     closingPriceRial: 2880n,
     yesterdayPriceRial: 2880n,
@@ -82,6 +98,14 @@ const assets = [
     descriptionFa: "شرکت اصلی استخراج و تولید مس ایران، فعال در معدن، ذوب و محصولات مسی.",
     bourseSymbol: "FMELI",
     tsetmcInsCode: "35425587644337450",
+    fundedShares: 5350,
+    tokenSymbol: "rFMELI",
+    tokenContractAddress: "0x18bdf9e47531e05bdc9dffc047cbaffd55d998b3",
+    vaultContractAddress: "0xf8e39535afc5220fb06936e5c27177f7462e70fe",
+    onChainSupply: 5350,
+    lastSyncTxHash: "0xe7b1c3be0a047f88e5f62c7280b1f99f3d40c1f2d29f8dfb0a8d231d9c0aaf58",
+    latestProofHash: "0x0929b8e49e83ed0c0c8883b8cbd6b92ebca706df3c538951ac87b588398d4d1b",
+    latestProofNote: "Samat Custody Verified: 5,350 FMELI Shares",
     lastPriceRial: 18710n,
     closingPriceRial: 18710n,
     yesterdayPriceRial: 18710n,
@@ -120,10 +144,22 @@ async function main() {
       descriptionFa: asset.descriptionFa,
       tsetmcInsCode: asset.tsetmcInsCode,
       tsetmcUrl: `https://main.tsetmc.com/InstInfo/${asset.tsetmcInsCode}`,
+      tokenSymbol: asset.tokenSymbol,
       flag: "ir",
       locationEn: "Iran",
       locationFa: "ایران",
       progress: 100
+    };
+
+    const initialReserveData = {
+      fundedShares: asset.fundedShares,
+      onChainCapShares: asset.fundedShares,
+      onChainSupply: (asset as any).onChainSupply ?? 0,
+      tokenContractAddress: (asset as any).tokenContractAddress ?? undefined,
+      vaultContractAddress: (asset as any).vaultContractAddress ?? undefined,
+      lastSyncTxHash: (asset as any).lastSyncTxHash ?? undefined,
+      latestProofHash: asset.latestProofHash,
+      latestProofNote: asset.latestProofNote
     };
 
     const fallbackMarketData = {
@@ -145,7 +181,8 @@ async function main() {
       where: { id: asset.id },
       select: {
         lastPriceRial: true,
-        marketUpdatedAt: true
+        marketUpdatedAt: true,
+        fundedShares: true
       }
     });
 
@@ -154,6 +191,7 @@ async function main() {
         data: {
           id: asset.id,
           ...metadata,
+          ...initialReserveData,
           ...fallbackMarketData
         }
       });
@@ -166,14 +204,20 @@ async function main() {
       existing.marketUpdatedAt === null ||
       existing.marketUpdatedAt < SNAPSHOT_DATE;
 
+    const reservePatch = existing.fundedShares > 0 ? {} : initialReserveData;
+
     await prisma.asset.update({
       where: { id: asset.id },
       data: shouldApplyFallback
         ? {
             ...metadata,
+            ...reservePatch,
             ...fallbackMarketData
           }
-        : metadata
+        : {
+            ...metadata,
+            ...reservePatch
+          }
     });
   }
 

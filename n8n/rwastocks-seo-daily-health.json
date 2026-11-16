@@ -1,0 +1,131 @@
+{
+  "name": "RwaStocks SEO — Daily Health",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "a11c0d4e-1f2a-4b8d-9c01-seo-daily-cron",
+      "name": "Every day 08:00 Tehran",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "siteUrl",
+              "name": "siteUrl",
+              "value": "https://rwastocks.online",
+              "type": "string"
+            },
+            {
+              "id": "telegramChatId",
+              "name": "telegramChatId",
+              "value": "-1003979770367",
+              "type": "string"
+            },
+            {
+              "id": "telegramBotToken",
+              "name": "telegramBotToken",
+              "value": "",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "b22d1e5f-2a3b-4c9e-8d12-seo-daily-cfg",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const site = String($json.siteUrl || 'https://rwastocks.online').replace(/\\/+$/, '');\nconst token = String($json.telegramBotToken || '');\nconst chatId = String($json.telegramChatId || '');\nconst paths = ['/', '/market', '/about', '/contact', '/stocks/fars', '/stocks/fmeli', '/robots.txt', '/sitemap.xml', '/api/seo/status'];\nconst results = [];\n\nfor (const path of paths) {\n  try {\n    const res = await this.helpers.httpRequest({\n      method: 'GET',\n      url: site + path,\n      returnFullResponse: true,\n      ignoreHttpStatusErrors: true,\n      headers: { 'User-Agent': 'RwaStocks-n8n-SEO/1.0' }\n    });\n    const body = typeof res.body === 'string' ? res.body : JSON.stringify(res.body ?? '');\n    const title = (body.match(/<title>([\\s\\S]*?)<\\/title>/i) || [])[1]?.replace(/\\s+/g, ' ').trim() || '';\n    const hasCanonical = /rel=[\"']canonical[\"']/i.test(body);\n    const hasPrerender = body.includes('id=\"seo-prerender\"') || body.includes('User-agent:') || body.includes('<urlset');\n    const thinSpa = body.includes('id=\"root\"') && !hasPrerender && body.length < 1500;\n    results.push({\n      path,\n      status: res.statusCode,\n      bytes: body.length,\n      title,\n      hasCanonical,\n      hasPrerender,\n      thinSpa,\n      ok: res.statusCode >= 200 && res.statusCode < 300 && !thinSpa\n    });\n  } catch (error) {\n    results.push({\n      path,\n      status: 0,\n      bytes: 0,\n      title: '',\n      hasCanonical: false,\n      hasPrerender: false,\n      thinSpa: true,\n      ok: false,\n      error: error.message\n    });\n  }\n}\n\nconst failed = results.filter((item) => !item.ok);\nconst lines = [\n  '🛡 <b>RwaStocks SEO daily health</b>',\n  site,\n  '',\n  ...results.map((item) => `${item.ok ? '✅' : '❌'} <code>${item.path}</code> ${item.status}${item.title ? ' — ' + item.title.slice(0, 70) : ''}`),\n  '',\n  failed.length ? `⚠ ${failed.length} failing URL(s). The site is not fully indexable.` : 'All probed URLs returned real documents.'\n];\n\nreturn [{\n  json: {\n    siteUrl: site,\n    telegramBotToken: token,\n    telegramChatId: chatId,\n    ok: failed.length === 0,\n    failedCount: failed.length,\n    results,\n    message: lines.join('\\n')\n  }\n}];"
+      },
+      "id": "c33e2f60-3b4c-4d0f-9e23-seo-daily-probe",
+      "name": "Probe public URLs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [720, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "fail-check",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "d44f3071-4c5d-4e10-af34-seo-daily-if",
+      "name": "Any URL failed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [960, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{ $json.telegramBotToken }}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $json.telegramChatId, text: $json.message, parse_mode: 'HTML', disable_web_page_preview: true }) }}",
+        "options": {}
+      },
+      "id": "e5504182-5d6e-4f21-b045-seo-daily-tg",
+      "name": "Telegram alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1200, 220]
+    }
+  ],
+  "connections": {
+    "Every day 08:00 Tehran": {
+      "main": [[{ "node": "Config", "type": "main", "index": 0 }]]
+    },
+    "Config": {
+      "main": [[{ "node": "Probe public URLs", "type": "main", "index": 0 }]]
+    },
+    "Probe public URLs": {
+      "main": [[{ "node": "Any URL failed?", "type": "main", "index": 0 }]]
+    },
+    "Any URL failed?": {
+      "main": [[{ "node": "Telegram alert", "type": "main", "index": 0 }], []]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Tehran"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

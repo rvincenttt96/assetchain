@@ -29,6 +29,20 @@ export interface Asset {
   tradeVolume?: number;
   tradeValueRial?: number;
   marketUpdatedAt?: string;
+  fundedShares?: number;
+  tokenSymbol?: string;
+  tokenChain?: string;
+  tokenChainId?: number;
+  tokenContractAddress?: string;
+  vaultContractAddress?: string;
+  tokenDecimals?: number;
+  backingRatioBps?: number;
+  onChainCapShares?: number;
+  onChainSupply?: number;
+  latestProofHash?: string;
+  latestProofNote?: string;
+  lastSyncTxHash?: string;
+  reserveSyncedAt?: string;
 }
 
 export interface PortfolioItem {

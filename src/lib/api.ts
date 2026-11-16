@@ -207,7 +207,6 @@ export async function executeSellOrder(
   return result.profile;
 }
 
-
 export interface AdminOverview {
   totals: {
     users: number;
@@ -245,12 +244,45 @@ export interface AdminTradeRow {
   createdAt: string;
 }
 
+export interface OnChainLiveInfo {
+  reachable: boolean;
+  chainId: number;
+  rpcUrl: string;
+  contractAddress: string;
+  totalSupplyTokens: number;
+  backedCapTokens: number;
+  backingRatioBps: number;
+  latestProofHash: string;
+  ownerAddress?: string;
+  fetchedAt: string;
+}
+
 export interface AdminAssetRow {
   id: string;
   enName: string;
+  faName?: string;
   price: number;
   change: number;
   marketUpdatedAt?: string;
+  fundedShares: number;
+  tokenSymbol: string;
+  tokenChain: string;
+  tokenChainId: number;
+  tokenContractAddress?: string | null;
+  vaultContractAddress?: string | null;
+  backingRatioBps: number;
+  onChainCapShares: number;
+  onChainSupply: number;
+  latestProofHash: string;
+  latestProofNote: string;
+  lastSyncTxHash?: string | null;
+  reserveSyncedAt?: string | null;
+  isCapSynced: boolean;
+  onChainLive?: OnChainLiveInfo | null;
+  calldata: {
+    updateCap: string;
+    updateRatio: string;
+  };
 }
 
 export interface AdminAuditRow {
@@ -262,6 +294,75 @@ export interface AdminAuditRow {
   targetUserId?: string;
   description: string;
   createdAt: string;
+}
+
+export interface RwaReserveAssetInfo {
+  assetId: string;
+  enName: string;
+  faName: string;
+  bourseSymbol: string;
+  tsetmcInsCode?: string | null;
+  tokenSymbol: string;
+  tokenChain: string;
+  tokenChainId: number;
+  tokenContractAddress?: string | null;
+  vaultContractAddress?: string | null;
+  spotPriceUsdt: number;
+  lastPriceRial?: number | null;
+  samatCustodyShares: number;
+  backingRatioBps: number;
+  sharesPerToken: number;
+  maxMintableTokens: number;
+  onChainCapTokens: number;
+  onChainCirculatingTokens: number;
+  requiredBackingShares: number;
+  invariantSatisfied: boolean;
+  latestProofHash: string;
+  latestProofNote: string;
+  lastSyncTxHash?: string | null;
+  reserveSyncedAt?: string | null;
+}
+
+export interface RwaReservesResponse {
+  generatedAt: string;
+  marketStatus: {
+    isOpen: boolean;
+    tehranTime: string;
+    weekday: string;
+    spreadBps: number;
+    modeLabelEn: string;
+    modeLabelFa: string;
+  };
+  totalSamatShares: number;
+  totalReserveValueUsdt: number;
+  assets: RwaReserveAssetInfo[];
+}
+
+export interface RwaSignedQuote {
+  quoteId: string;
+  assetId: string;
+  tokenSymbol: string;
+  walletAddress: string;
+  side: "MINT" | "REDEEM";
+  tokenAmount: number;
+  spotPriceUsdt: number;
+  backingRatioBps: number;
+  quotedUnitUsdt: number;
+  totalUsdt: number;
+  spreadBps: number;
+  marketStatus: {
+    isOpen: boolean;
+    tehranTime: string;
+    weekday: string;
+    spreadBps: number;
+    modeLabelEn: string;
+    modeLabelFa: string;
+  };
+  rwaAmountWei: string;
+  usdtAmountWei: string;
+  expiryUnix: number;
+  expiresAt: string;
+  signature: string;
 }
 
 export async function fetchAdminOverview(): Promise<AdminOverview> {
@@ -301,4 +402,134 @@ export async function setAdminUserRole(userId: string, role: string): Promise<vo
     method: "PATCH",
     body: JSON.stringify({ role })
   });
+}
+
+export async function updateAdminAssetReserve(
+  assetId: string,
+  payload: {
+    fundedShares: number;
+    backingRatioBps?: number;
+    tokenSymbol?: string;
+    tokenChainId?: number;
+    tokenContractAddress?: string;
+    vaultContractAddress?: string;
+    proofNote?: string;
+    proofHash?: string;
+    syncTxHash?: string;
+    markOnChainSynced?: boolean;
+  }
+): Promise<{ asset: AdminAssetRow }> {
+  const result = await request<{ asset: AdminAssetRow }>(
+    `/admin/assets/${encodeURIComponent(assetId)}/reserve`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload)
+    }
+  );
+  return { asset: result.asset };
+}
+
+export async function fetchAdminDeployTokenPayload(
+  assetId: string,
+  chainId = 56
+): Promise<{
+  chainId: number;
+  deployBytecode: string;
+  tokenName: string;
+  tokenSymbol: string;
+  initialBackedShares: number;
+  backingRatioBps: number;
+  proofHash: string;
+  proofNote: string;
+}> {
+  const result = await request<{
+    deploy: {
+      chainId: number;
+      deployBytecode: string;
+      tokenName: string;
+      tokenSymbol: string;
+      initialBackedShares: number;
+      backingRatioBps: number;
+      proofHash: string;
+      proofNote: string;
+    };
+  }>(`/admin/assets/${encodeURIComponent(assetId)}/deploy-payload`, {
+    method: "POST",
+    body: JSON.stringify({ chainId })
+  });
+  return result.deploy;
+}
+
+export async function fetchAdminMintCalldata(
+  assetId: string,
+  toAddress: string,
+  amountTokens: number
+): Promise<{ calldata: string; contractAddress: string; chainId: number }> {
+  const result = await request<{
+    mint: { calldata: string; contractAddress: string; chainId: number };
+  }>(`/admin/assets/${encodeURIComponent(assetId)}/mint-payload`, {
+    method: "POST",
+    body: JSON.stringify({ toAddress, amountTokens })
+  });
+  return result.mint;
+}
+
+export async function fetchRwaReserves(): Promise<RwaReservesResponse> {
+  const result = await request<{ reserves: RwaReservesResponse }>("/rwa/reserves", {
+    method: "GET"
+  });
+  return result.reserves;
+}
+
+export async function requestRwaQuote(params: {
+  assetId: string;
+  walletAddress: string;
+  side: "MINT" | "REDEEM";
+  tokenAmount: number;
+}): Promise<RwaSignedQuote> {
+  const result = await request<{ quote: RwaSignedQuote }>("/rwa/quote", {
+    method: "POST",
+    body: JSON.stringify(params)
+  });
+  return result.quote;
+}
+
+export async function requestWalletClaimVoucher(params: {
+  assetId: string;
+  walletAddress: string;
+  shares: number;
+}): Promise<{
+  claimId: string;
+  voucherId: string;
+  assetId: string;
+  tokenSymbol: string;
+  walletAddress: string;
+  shares: number;
+  tokenAmount: number;
+  expiry: string;
+  signature: string;
+  tokenContractAddress?: string | null;
+  vaultContractAddress?: string | null;
+  profile: BackendProfile;
+}> {
+  const result = await request<{
+    claim: {
+      claimId: string;
+      voucherId: string;
+      assetId: string;
+      tokenSymbol: string;
+      walletAddress: string;
+      shares: number;
+      tokenAmount: number;
+      expiry: string;
+      signature: string;
+      tokenContractAddress?: string | null;
+      vaultContractAddress?: string | null;
+    };
+    profile: BackendProfile;
+  }>("/rwa/claim-to-wallet", {
+    method: "POST",
+    body: JSON.stringify(params)
+  });
+  return { ...result.claim, profile: result.profile };
 }

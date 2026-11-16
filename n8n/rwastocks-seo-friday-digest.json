@@ -1,0 +1,99 @@
+{
+  "name": "RwaStocks SEO — Friday Digest",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 10 * * 5"
+            }
+          ]
+        }
+      },
+      "id": "f6615293-6e7f-4032-c156-seo-friday-cron",
+      "name": "Friday 10:00 Tehran",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "siteUrl",
+              "name": "siteUrl",
+              "value": "https://rwastocks.online",
+              "type": "string"
+            },
+            {
+              "id": "telegramChatId",
+              "name": "telegramChatId",
+              "value": "-1003979770367",
+              "type": "string"
+            },
+            {
+              "id": "telegramBotToken",
+              "name": "telegramBotToken",
+              "value": "",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a77263a4-7f80-4143-d267-seo-friday-cfg",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const site = String($json.siteUrl || 'https://rwastocks.online').replace(/\\/+$/, '');\nconst token = String($json.telegramBotToken || '');\nconst chatId = String($json.telegramChatId || '');\nconst paths = ['/', '/market', '/about', '/contact', '/stocks/fars', '/stocks/narenj', '/stocks/shtran', '/stocks/shasta', '/stocks/fmeli', '/robots.txt', '/sitemap.xml', '/api/seo/status'];\nconst results = [];\n\nfor (const path of paths) {\n  try {\n    const res = await this.helpers.httpRequest({\n      method: 'GET',\n      url: site + path,\n      returnFullResponse: true,\n      ignoreHttpStatusErrors: true,\n      headers: { 'User-Agent': 'RwaStocks-n8n-SEO/1.0' }\n    });\n    const body = typeof res.body === 'string' ? res.body : JSON.stringify(res.body ?? '');\n    const title = (body.match(/<title>([\\s\\S]*?)<\\/title>/i) || [])[1]?.replace(/\\s+/g, ' ').trim() || '';\n    const hasCanonical = /rel=[\"']canonical[\"']/i.test(body);\n    const hasJsonLd = /application\\/ld\\+json/i.test(body);\n    const thinSpa = body.includes('id=\"root\"') && !body.includes('id=\"seo-prerender\"') && body.length < 1500;\n    results.push({\n      path,\n      status: res.statusCode,\n      bytes: body.length,\n      title,\n      hasCanonical,\n      hasJsonLd,\n      ok: res.statusCode >= 200 && res.statusCode < 300 && !thinSpa\n    });\n  } catch (error) {\n    results.push({ path, status: 0, bytes: 0, title: '', hasCanonical: false, hasJsonLd: false, ok: false, error: error.message });\n  }\n}\n\nconst failed = results.filter((item) => !item.ok);\nconst lines = [\n  '🔎 <b>RwaStocks SEO digest — Friday</b>',\n  site,\n  '',\n  '<b>Indexability</b>',\n  ...results.map((item) => `${item.ok ? '✅' : '❌'} <code>${item.path}</code> ${item.status}${item.title ? ' — ' + item.title.slice(0, 64) : ''}`),\n  '',\n  failed.length ? `⚠ ${failed.length} URL(s) failed.` : 'All public URLs returned prerendered HTML, robots, or sitemap.',\n  '',\n  '<b>This week</b>',\n  '1. Submit /sitemap.xml in Google Search Console if not done.',\n  '2. Request indexing for Home, Market, About, Contact, and the five stock URLs.',\n  '3. Keep titles English-only. Do not add a Persian community.',\n  '4. Do not buy links. Leave junk directories alone.'\n];\n\nreturn [{\n  json: {\n    siteUrl: site,\n    telegramBotToken: token,\n    telegramChatId: chatId,\n    ok: failed.length === 0,\n    message: lines.join('\\n')\n  }\n}];"
+      },
+      "id": "b88374b5-8091-4254-e378-seo-friday-probe",
+      "name": "Build Friday digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [720, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{ $json.telegramBotToken }}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $json.telegramChatId, text: $json.message, parse_mode: 'HTML', disable_web_page_preview: true }) }}",
+        "options": {}
+      },
+      "id": "c99485c6-91a2-4365-f489-seo-friday-tg",
+      "name": "Send Telegram digest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [960, 300]
+    }
+  ],
+  "connections": {
+    "Friday 10:00 Tehran": {
+      "main": [[{ "node": "Config", "type": "main", "index": 0 }]]
+    },
+    "Config": {
+      "main": [[{ "node": "Build Friday digest", "type": "main", "index": 0 }]]
+    },
+    "Build Friday digest": {
+      "main": [[{ "node": "Send Telegram digest", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Tehran"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

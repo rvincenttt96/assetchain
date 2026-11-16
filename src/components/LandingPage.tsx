@@ -98,7 +98,7 @@ export default function LandingPage({
   const fundedAssets = Object.entries(FUNDED_SHARES_BY_ASSET_ID)
     .map(([id, fundedShares]) => {
       const asset = assets.find(item => item.id === id);
-      return asset ? { asset, fundedShares } : null;
+      return asset ? { asset, fundedShares: asset.fundedShares && asset.fundedShares > 0 ? asset.fundedShares : fundedShares } : null;
     })
     .filter((item): item is { asset: Asset; fundedShares: number } => item !== null);
 
@@ -332,6 +332,40 @@ export default function LandingPage({
                         </p>
                       </div>
                     </div>
+
+                    {asset.id === 'FMELI' && (
+                      <div className="pt-1 space-y-1.5">
+                        <a
+                          href="https://pancakeswap.finance/swap?inputCurrency=0x55d398326f99059fF775485246999027B3197955&outputCurrency=0x18bdf9e47531e05bdc9dffc047cbaffd55d998b3&chain=bsc"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="w-full py-2 px-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-400 text-[10px] font-black flex items-center justify-between transition-all"
+                        >
+                          <span>{isRtl ? 'معامله $rFMELI در پنکیک‌سواپ' : 'Trade $rFMELI on PancakeSwap'}</span>
+                          <ExternalLink size={12} />
+                        </a>
+                        <div className="flex items-center justify-between gap-1.5 text-[9px] font-mono">
+                          <a
+                            href="https://bscscan.com/token/0x18bdf9e47531e05bdc9dffc047cbaffd55d998b3"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-emerald-400 hover:underline flex items-center gap-1"
+                          >
+                            <span>BEP-20 Verified</span>
+                            <ExternalLink size={10} />
+                          </a>
+                          <a
+                            href="https://bscscan.com/address/0xf8e39535afc5220fb06936e5c27177f7462e70fe"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-blue-400 hover:underline flex items-center gap-1"
+                          >
+                            <span>LP Pool (v3)</span>
+                            <ExternalLink size={10} />
+                          </a>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <div className="relative z-10 mt-4 grid grid-cols-[42px_1fr] gap-2">
