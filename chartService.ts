@@ -200,26 +200,31 @@ function formatSignedPct(v: number): string {
 export function renderPrChartCardSvg(chart: AssetChartPayload): string {
   const W = 1200;
   const H = 675;
-  const padL = 78;
-  const padR = 64;
-  const padT = 225;
-  const padB = 118;
-  const plotW = W - padL - padR;
-  const plotH = H - padT - padB;
+  const boxX = 48;
+  const boxY = 196;
+  const boxW = W - 96;
+  const boxH = 382;
+
+  const padL = boxX + 28;
+  const padR = boxX + boxW - 108; // right Y-axis gutter (TradingView style)
+  const padT = boxY + 34;
+  const padB = boxY + boxH - 44;
+  const plotW = padR - padL;
+  const plotH = padB - padT;
 
   const pts = chart.points;
   const { summary } = chart;
   const isUp = summary.usdtChangePct >= 0;
   const accent = isUp ? "#10b981" : "#f43f5e";
-  const accentSoft = isUp ? "rgba(16,185,129,0.22)" : "rgba(244,63,94,0.22)";
   const accentBg = isUp ? "rgba(16,185,129,0.14)" : "rgba(244,63,94,0.14)";
+  const accentBorder = isUp ? "rgba(16,185,129,0.38)" : "rgba(244,63,94,0.38)";
   const irrColor = summary.irrChangePct >= 0 ? "#34d399" : "#fb7185";
 
   const minVal = summary.lowUsdt;
   const maxVal = summary.highUsdt;
   const span = maxVal - minVal || maxVal * 0.05 || 0.0001;
-  const yMin = minVal - span * 0.1;
-  const yMax = maxVal + span * 0.1;
+  const yMin = minVal - span * 0.14;
+  const yMax = maxVal + span * 0.14;
   const ySpan = yMax - yMin || 0.0001;
 
   const coords = pts.map((p, idx) => {
@@ -228,35 +233,62 @@ export function renderPrChartCardSvg(chart: AssetChartPayload): string {
     return { x, y, pt: p };
   });
 
-  const linePath = coords
-    .map((c, i) => `${i === 0 ? "M" : "L"} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
-    .join(" ");
+  // Find exact high & low points for clean callout markers
+  let hiCoord = coords[0];
+  let loCoord = coords[0];
+  for (const c of coords) {
+    if (c.pt.priceUsdt > hiCoord.pt.priceUsdt) hiCoord = c;
+    if (c.pt.priceUsdt < loCoord.pt.priceUsdt) loCoord = c;
+  }
 
+  // Smooth monotone-like cubic Bezier path (gentle tension so it stays true to data)
+  const buildSmoothPath = (list: typeof coords): string => {
+    if (list.length === 0) return "";
+    if (list.length === 1) return `M ${list[0].x.toFixed(1)} ${list[0].y.toFixed(1)}`;
+    let d = `M ${list[0].x.toFixed(1)} ${list[0].y.toFixed(1)}`;
+    for (let i = 0; i < list.length - 1; i++) {
+      const p0 = list[Math.max(0, i - 1)];
+      const p1 = list[i];
+      const p2 = list[i + 1];
+      const p3 = list[Math.min(list.length - 1, i + 2)];
+      const tension = 0.18;
+      const cp1x = p1.x + (p2.x - p0.x) * tension;
+      const cp1y = Math.max(padT, Math.min(padB, p1.y + (p2.y - p0.y) * tension));
+      const cp2x = p2.x - (p3.x - p1.x) * tension;
+      const cp2y = Math.max(padT, Math.min(padB, p2.y - (p3.y - p1.y) * tension));
+      d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+    }
+    return d;
+  };
+
+  const linePath = buildSmoothPath(coords);
   const areaPath =
     coords.length > 0
-      ? `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`
+      ? `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${padB.toFixed(1)} L ${coords[0].x.toFixed(1)} ${padB.toFixed(1)} Z`
       : "";
 
-  // Horizontal grid lines (4 levels)
+  // Horizontal gridlines + Right-side Y-axis labels (TradingView style, strictly inside box)
   const gridLines: string[] = [];
-  for (let i = 0; i <= 3; i++) {
-    const ratio = i / 3;
+  for (let i = 0; i <= 4; i++) {
+    const ratio = i / 4;
     const y = padT + ratio * plotH;
     const val = yMax - ratio * ySpan;
     gridLines.push(
-      `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="rgba(148,163,184,0.12)" stroke-dasharray="4 6" />`,
-      `<text x="${padL - 12}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="#94a3b8" font-size="13" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${formatUsdt(val)}</text>`
+      `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${padR}" y2="${y.toFixed(1)}" stroke="rgba(148,163,184,0.09)" stroke-width="1" />`,
+      `<text x="${padR + 12}" y="${(y + 4).toFixed(1)}" text-anchor="start" fill="#64748b" font-size="12.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${formatUsdt(val)}</text>`
     );
   }
 
-  // X-axis date ticks (up to 5 ticks)
+  // Vertical gridlines + X-axis date ticks (up to 6 ticks)
   const xTicks: string[] = [];
-  const tickCount = Math.min(5, coords.length);
+  const tickCount = Math.min(6, coords.length);
   for (let i = 0; i < tickCount; i++) {
     const idx = tickCount === 1 ? 0 : Math.round((i / (tickCount - 1)) * (coords.length - 1));
     const c = coords[idx];
+    const anchor = i === 0 ? "start" : i === tickCount - 1 ? "end" : "middle";
     xTicks.push(
-      `<text x="${c.x.toFixed(1)}" y="${(padT + plotH + 28).toFixed(1)}" text-anchor="middle" fill="#94a3b8" font-size="13" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${escapeXml(c.pt.jalaliDate)}</text>`
+      `<line x1="${c.x.toFixed(1)}" y1="${padT}" x2="${c.x.toFixed(1)}" y2="${padB}" stroke="rgba(148,163,184,0.06)" stroke-width="1" />`,
+      `<text x="${c.x.toFixed(1)}" y="${(padB + 26).toFixed(1)}" text-anchor="${anchor}" fill="#64748b" font-size="12.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${escapeXml(c.pt.jalaliDate)}</text>`
     );
   }
 
@@ -265,86 +297,97 @@ export function renderPrChartCardSvg(chart: AssetChartPayload): string {
   const tomanRate = Math.round(summary.usdtRateCurrentRial / 10).toLocaleString("en-US");
   const rialPrice = summary.currentRial.toLocaleString("en-US");
 
+  const hiLabelX = Math.max(padL + 58, Math.min(padR - 58, hiCoord.x));
+  const loLabelX = Math.max(padL + 58, Math.min(padR - 58, loCoord.x));
+
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
   <defs>
     <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#070b14" />
-      <stop offset="55%" stop-color="#0b1222" />
-      <stop offset="100%" stop-color="#0f172a" />
+      <stop offset="0%" stop-color="#060911" />
+      <stop offset="60%" stop-color="#0b1120" />
+      <stop offset="100%" stop-color="#0d1629" />
     </linearGradient>
     <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="${accent}" stop-opacity="0.34" />
-      <stop offset="100%" stop-color="${accent}" stop-opacity="0.01" />
+      <stop offset="0%" stop-color="${accent}" stop-opacity="0.24" />
+      <stop offset="85%" stop-color="${accent}" stop-opacity="0.02" />
+      <stop offset="100%" stop-color="${accent}" stop-opacity="0" />
     </linearGradient>
-    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
-      <feGaussianBlur stdDeviation="4" result="blur" />
-      <feMerge>
-        <feMergeNode in="blur" />
-        <feMergeNode in="SourceGraphic" />
-      </feMerge>
-    </filter>
   </defs>
 
-  <!-- Background -->
-  <rect width="${W}" height="${H}" fill="url(#bgGrad)" rx="24" />
-  <rect x="1.5" y="1.5" width="${W - 3}" height="${H - 3}" fill="none" stroke="rgba(255,255,255,0.09)" stroke-width="2" rx="23" />
+  <!-- Outer Card -->
+  <rect width="${W}" height="${H}" fill="url(#bgGrad)" rx="22" />
+  <rect x="1" y="1" width="${W - 2}" height="${H - 2}" fill="none" stroke="rgba(255,255,255,0.09)" stroke-width="2" rx="21" />
 
-  <!-- Top Header -->
-  <g transform="translate(56, 48)">
-    <!-- Brand pill -->
-    <rect x="0" y="0" width="218" height="36" rx="18" fill="rgba(56,189,248,0.12)" stroke="rgba(56,189,248,0.35)" />
-    <circle cx="20" cy="18" r="5.5" fill="#38bdf8" />
-    <text x="36" y="23" fill="#e0f2fe" font-size="14" font-weight="700" font-family="system-ui, -apple-system, Segoe UI, sans-serif" letter-spacing="0.4">RWASTOCKS.ONLINE</text>
+  <!-- Subtle top accent line -->
+  <rect x="48" y="0" width="220" height="3" rx="1.5" fill="${accent}" opacity="0.85" />
 
-    <!-- Range pill -->
-    <rect x="232" y="0" width="96" height="36" rx="18" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.12)" />
-    <text x="280" y="23" text-anchor="middle" fill="#cbd5e1" font-size="13" font-weight="700" font-family="ui-monospace, monospace">${rangeLabel} CHART</text>
+  <!-- Top Left: Brand + Pair -->
+  <g transform="translate(52, 42)">
+    <!-- Geometric Brand Mark -->
+    <rect x="0" y="0" width="32" height="32" rx="9" fill="rgba(56,189,248,0.14)" stroke="rgba(56,189,248,0.4)" />
+    <path d="M9 22 L14 14 L18 18 L23 10" fill="none" stroke="#38bdf8" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="44" y="21" fill="#e2e8f0" font-size="14" font-weight="800" font-family="system-ui, -apple-system, Segoe UI, sans-serif" letter-spacing="1.2">RWASTOCKS.ONLINE</text>
+
+    <!-- Range Badge -->
+    <rect x="228" y="3" width="84" height="26" rx="13" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.12)" />
+    <text x="270" y="20" text-anchor="middle" fill="#cbd5e1" font-size="12" font-weight="700" font-family="ui-monospace, monospace">${rangeLabel} · LIVE</text>
 
     <!-- Main Pair Title -->
-    <text x="0" y="88" fill="#f8fafc" font-size="42" font-weight="800" font-family="system-ui, -apple-system, Segoe UI, sans-serif">${escapeXml(chart.assetId)} / USDT</text>
-    <text x="0" y="118" fill="#94a3b8" font-size="18" font-weight="500" font-family="system-ui, -apple-system, Segoe UI, sans-serif">${escapeXml(chart.enName)}  •  ${escapeXml(chart.l18)} / تتر</text>
+    <text x="0" y="86" fill="#ffffff" font-size="44" font-weight="900" font-family="system-ui, -apple-system, Segoe UI, sans-serif" letter-spacing="-0.5">${escapeXml(chart.assetId)} <tspan fill="#475569" font-weight="600">/</tspan> <tspan fill="#38bdf8">USDT</tspan></text>
+    <text x="0" y="116" fill="#94a3b8" font-size="17" font-weight="500" font-family="system-ui, -apple-system, Segoe UI, sans-serif">${escapeXml(chart.enName)}  •  TSETMC Synthetic Equity</text>
   </g>
 
-  <!-- Top Right Live Price + Comparison Metrics -->
-  <g transform="translate(${W - 56}, 54)" text-anchor="end">
-    <text x="0" y="18" fill="#94a3b8" font-size="14" font-weight="600" font-family="system-ui, sans-serif">LIVE USDT PRICE (${escapeXml(summary.lastJalaliDate)})</text>
-    <text x="0" y="66" fill="#ffffff" font-size="44" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${formatUsdt(summary.currentUsdt)} <tspan font-size="22" fill="#94a3b8">USDT</tspan></text>
+  <!-- Top Right: Live Price & Dual Return Pills -->
+  <g transform="translate(${W - 52}, 44)" text-anchor="end">
+    <text x="0" y="16" fill="#64748b" font-size="12.5" font-weight="700" font-family="ui-monospace, monospace" letter-spacing="0.8">PRICE IN USDT · ${escapeXml(summary.lastJalaliDate)}</text>
+    <text x="0" y="66" fill="#ffffff" font-size="44" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${formatUsdt(summary.currentUsdt)}<tspan font-size="20" font-weight="700" fill="#94a3b8"> USDT</tspan></text>
 
-    <!-- Return Badges -->
+    <!-- Dual Performance Pills -->
     <g transform="translate(0, 84)">
-      <rect x="-152" y="0" width="152" height="34" rx="10" fill="${accentBg}" stroke="${accentSoft}" />
-      <text x="-76" y="22" text-anchor="middle" fill="${accent}" font-size="15" font-weight="700" font-family="ui-monospace, monospace">USDT ${formatSignedPct(summary.usdtChangePct)}</text>
+      <rect x="-176" y="0" width="176" height="36" rx="10" fill="${accentBg}" stroke="${accentBorder}" />
+      <text x="-88" y="23" text-anchor="middle" fill="${accent}" font-size="14.5" font-weight="800" font-family="ui-monospace, monospace">USDT  ${formatSignedPct(summary.usdtChangePct)}</text>
 
-      <rect x="-320" y="0" width="156" height="34" rx="10" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.12)" />
-      <text x="-242" y="22" text-anchor="middle" fill="${irrColor}" font-size="15" font-weight="700" font-family="ui-monospace, monospace">IRR ${formatSignedPct(summary.irrChangePct)}</text>
+      <rect x="-348" y="0" width="160" height="36" rx="10" fill="rgba(255,255,255,0.04)" stroke="rgba(255,255,255,0.12)" />
+      <text x="-268" y="23" text-anchor="middle" fill="${irrColor}" font-size="14.5" font-weight="700" font-family="ui-monospace, monospace">IRR  ${formatSignedPct(summary.irrChangePct)}</text>
     </g>
   </g>
 
-  <!-- Chart Container Box -->
-  <rect x="44" y="198" width="${W - 88}" height="${plotH + 74}" rx="18" fill="rgba(15,23,42,0.72)" stroke="rgba(255,255,255,0.07)" />
+  <!-- Inner Chart Frame -->
+  <rect x="${boxX}" y="${boxY}" width="${boxW}" height="${boxH}" rx="16" fill="#090f1d" stroke="rgba(255,255,255,0.07)" />
 
-  <!-- Gridlines & Y Labels -->
+  <!-- Right Y-Axis Divider -->
+  <line x1="${padR}" y1="${boxY + 12}" x2="${padR}" y2="${boxY + boxH - 12}" stroke="rgba(148,163,184,0.12)" />
+
+  <!-- Gridlines & Axis Ticks -->
   ${gridLines.join("\n  ")}
+  ${xTicks.join("\n  ")}
 
-  <!-- Area & Line -->
+  <!-- Area & Crisp Smooth Line -->
   <path d="${areaPath}" fill="url(#areaGrad)" />
-  <path d="${linePath}" fill="none" stroke="${accent}" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round" filter="url(#glow)" />
+  <path d="${linePath}" fill="none" stroke="${accent}" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round" />
 
-  <!-- Current Point Dot -->
+  <!-- Current Price Dashed Reference Line + Right Axis Pill -->
   ${
     lastCoord
-      ? `<circle cx="${lastCoord.x.toFixed(1)}" cy="${lastCoord.y.toFixed(1)}" r="7" fill="${accent}" stroke="#0b1222" stroke-width="3" />`
+      ? `<line x1="${padL}" y1="${lastCoord.y.toFixed(1)}" x2="${padR}" y2="${lastCoord.y.toFixed(1)}" stroke="${accent}" stroke-width="1.2" stroke-dasharray="4 4" opacity="0.65" />
+  <circle cx="${lastCoord.x.toFixed(1)}" cy="${lastCoord.y.toFixed(1)}" r="5.5" fill="${accent}" stroke="#090f1d" stroke-width="2.5" />
+  <rect x="${padR + 6}" y="${(lastCoord.y - 12).toFixed(1)}" width="92" height="24" rx="6" fill="${accent}" />
+  <text x="${padR + 52}" y="${(lastCoord.y + 4).toFixed(1)}" text-anchor="middle" fill="#041014" font-size="12" font-weight="800" font-family="ui-monospace, monospace">${formatUsdt(summary.currentUsdt)}</text>`
       : ""
   }
 
-  <!-- X-axis Dates -->
-  ${xTicks.join("\n  ")}
+  <!-- Peak High & Low Markers -->
+  <circle cx="${hiCoord.x.toFixed(1)}" cy="${hiCoord.y.toFixed(1)}" r="3.5" fill="#e2e8f0" />
+  <text x="${hiLabelX.toFixed(1)}" y="${Math.max(boxY + 20, hiCoord.y - 10).toFixed(1)}" text-anchor="middle" fill="#cbd5e1" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">H ${formatUsdt(summary.highUsdt)}</text>
 
-  <!-- Bottom Attribution & Stats Bar -->
-  <g transform="translate(56, ${H - 42})">
-    <text x="0" y="0" fill="#cbd5e1" font-size="14" font-weight="600" font-family="ui-monospace, monospace">TSETMC: ${rialPrice} IRR   |   USDT: ${tomanRate} Toman   |   High: ${formatUsdt(summary.highUsdt)}   |   Low: ${formatUsdt(summary.lowUsdt)}</text>
-    <text x="${W - 112}" y="0" text-anchor="end" fill="#38bdf8" font-size="14" font-weight="700" font-family="system-ui, sans-serif">Source: https://rwastocks.online</text>
+  <circle cx="${loCoord.x.toFixed(1)}" cy="${loCoord.y.toFixed(1)}" r="3.5" fill="#e2e8f0" />
+  <text x="${loLabelX.toFixed(1)}" y="${Math.min(padB - 4, loCoord.y + 18).toFixed(1)}" text-anchor="middle" fill="#cbd5e1" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">L ${formatUsdt(summary.lowUsdt)}</text>
+
+  <!-- Clean Footer Strip -->
+  <g transform="translate(52, ${H - 36})">
+    <text x="0" y="0" fill="#94a3b8" font-size="13.5" font-weight="600" font-family="ui-monospace, monospace">TSETMC: <tspan fill="#e2e8f0">${rialPrice} IRR</tspan>   ·   USDT Rate: <tspan fill="#e2e8f0">${tomanRate} Toman</tspan>   ·   Range: <tspan fill="#e2e8f0">${escapeXml(summary.firstJalaliDate)} → ${escapeXml(summary.lastJalaliDate)}</tspan></text>
+    <text x="${W - 104}" y="0" text-anchor="end" fill="#38bdf8" font-size="14" font-weight="800" font-family="system-ui, sans-serif">rwastocks.online</text>
   </g>
 </svg>`;
 }

@@ -119,11 +119,11 @@ export const UsdtStockChart: React.FC<UsdtStockChartProps> = ({
   }, [assetId, range]);
 
   const svgWidth = 760;
-  const svgHeight = compact ? 210 : 250;
-  const padL = 62;
-  const padR = 18;
-  const padT = 18;
-  const padB = 28;
+  const svgHeight = compact ? 220 : 265;
+  const padL = 16;
+  const padR = 78;
+  const padT = 20;
+  const padB = 30;
   const plotW = svgWidth - padL - padR;
   const plotH = svgHeight - padT - padB;
 
@@ -133,8 +133,8 @@ export const UsdtStockChart: React.FC<UsdtStockChartProps> = ({
     const minVal = chart.summary.lowUsdt;
     const maxVal = chart.summary.highUsdt;
     const span = maxVal - minVal || maxVal * 0.05 || 0.0001;
-    const yMin = minVal - span * 0.1;
-    const yMax = maxVal + span * 0.1;
+    const yMin = minVal - span * 0.14;
+    const yMax = maxVal + span * 0.14;
     const ySpan = yMax - yMin || 0.0001;
 
     const coords = pts.map((pt, idx) => {
@@ -143,12 +143,23 @@ export const UsdtStockChart: React.FC<UsdtStockChartProps> = ({
       return { x, y, pt };
     });
 
-    const linePath = coords
-      .map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
-      .join(' ');
+    // Smooth gentle Bezier path
+    let linePath = `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`;
+    for (let i = 0; i < coords.length - 1; i++) {
+      const p0 = coords[Math.max(0, i - 1)];
+      const p1 = coords[i];
+      const p2 = coords[i + 1];
+      const p3 = coords[Math.min(coords.length - 1, i + 2)];
+      const t = 0.18;
+      const cp1x = p1.x + (p2.x - p0.x) * t;
+      const cp1y = Math.max(padT, Math.min(padT + plotH, p1.y + (p2.y - p0.y) * t));
+      const cp2x = p2.x - (p3.x - p1.x) * t;
+      const cp2y = Math.max(padT, Math.min(padT + plotH, p2.y - (p3.y - p1.y) * t));
+      linePath += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+    }
     const areaPath = `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`;
 
-    const gridLevels = [0, 0.33, 0.66, 1].map((r) => ({
+    const gridLevels = [0, 0.25, 0.5, 0.75, 1].map((r) => ({
       y: padT + r * plotH,
       val: yMax - r * ySpan,
     }));
@@ -156,7 +167,10 @@ export const UsdtStockChart: React.FC<UsdtStockChartProps> = ({
     const tickCount = Math.min(5, coords.length);
     const xTicks = Array.from({ length: tickCount }, (_, i) => {
       const idx = tickCount === 1 ? 0 : Math.round((i / (tickCount - 1)) * (coords.length - 1));
-      return coords[idx];
+      return {
+        coord: coords[idx],
+        anchor: (i === 0 ? 'start' : i === tickCount - 1 ? 'end' : 'middle') as 'start' | 'middle' | 'end',
+      };
     });
 
     return { coords, linePath, areaPath, gridLevels, xTicks };
@@ -356,7 +370,16 @@ export const UsdtStockChart: React.FC<UsdtStockChartProps> = ({
               </linearGradient>
             </defs>
 
-            {/* Gridlines */}
+            {/* Right Y-Axis Divider */}
+            <line
+              x1={svgWidth - padR}
+              y1={padT}
+              x2={svgWidth - padR}
+              y2={padT + plotH}
+              stroke={isDark ? 'rgba(148,163,184,0.14)' : 'rgba(15,23,42,0.1)'}
+            />
+
+            {/* Gridlines & Right Y Labels (TradingView style) */}
             {geometry.gridLevels.map((g, i) => (
               <g key={i}>
                 <line
@@ -364,15 +387,15 @@ export const UsdtStockChart: React.FC<UsdtStockChartProps> = ({
                   y1={g.y}
                   x2={svgWidth - padR}
                   y2={g.y}
-                  stroke={isDark ? 'rgba(148,163,184,0.12)' : 'rgba(15,23,42,0.08)'}
-                  strokeDasharray="3 5"
+                  stroke={isDark ? 'rgba(148,163,184,0.09)' : 'rgba(15,23,42,0.07)'}
                 />
                 <text
-                  x={padL - 8}
-                  y={g.y + 4}
-                  textAnchor="end"
-                  fill="#94a3b8"
-                  fontSize="11"
+                  x={svgWidth - padR + 8}
+                  y={g.y + 3.5}
+                  textAnchor="start"
+                  fill="#64748b"
+                  fontSize="10.5"
+                  fontWeight="600"
                   fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
                 >
                   {fmtUsdt(g.val)}
@@ -386,30 +409,59 @@ export const UsdtStockChart: React.FC<UsdtStockChartProps> = ({
               d={geometry.linePath}
               fill="none"
               stroke={strokeColor}
-              strokeWidth="2.6"
+              strokeWidth="2.4"
               strokeLinejoin="round"
               strokeLinecap="round"
             />
 
-            {/* Hover crosshair + dot */}
+            {/* Active / Current point crosshair + dashed price line + right-axis pill */}
             {activePoint && (
               <g>
+                <line
+                  x1={padL}
+                  y1={activePoint.y}
+                  x2={svgWidth - padR}
+                  y2={activePoint.y}
+                  stroke={strokeColor}
+                  strokeWidth="1"
+                  strokeDasharray="3 3"
+                  opacity="0.6"
+                />
                 <line
                   x1={activePoint.x}
                   y1={padT}
                   x2={activePoint.x}
                   y2={padT + plotH}
-                  stroke={isDark ? 'rgba(148,163,184,0.35)' : 'rgba(15,23,42,0.2)'}
+                  stroke={isDark ? 'rgba(148,163,184,0.28)' : 'rgba(15,23,42,0.18)'}
                   strokeDasharray="3 3"
                 />
                 <circle
                   cx={activePoint.x}
                   cy={activePoint.y}
-                  r="5.5"
+                  r="5"
                   fill={strokeColor}
                   stroke={isDark ? '#0b0f19' : '#ffffff'}
-                  strokeWidth="2.5"
+                  strokeWidth="2.2"
                 />
+                <rect
+                  x={svgWidth - padR + 4}
+                  y={activePoint.y - 10}
+                  width="68"
+                  height="20"
+                  rx="5"
+                  fill={strokeColor}
+                />
+                <text
+                  x={svgWidth - padR + 38}
+                  y={activePoint.y + 3.5}
+                  textAnchor="middle"
+                  fill="#041014"
+                  fontSize="10"
+                  fontWeight="800"
+                  fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                >
+                  {fmtUsdt(activePoint.pt.priceUsdt)}
+                </text>
               </g>
             )}
 
@@ -417,14 +469,15 @@ export const UsdtStockChart: React.FC<UsdtStockChartProps> = ({
             {geometry.xTicks.map((tick, idx) => (
               <text
                 key={idx}
-                x={tick.x}
-                y={svgHeight - 6}
-                textAnchor="middle"
-                fill="#94a3b8"
-                fontSize="11"
+                x={tick.coord.x}
+                y={svgHeight - 7}
+                textAnchor={tick.anchor}
+                fill="#64748b"
+                fontSize="10.5"
+                fontWeight="600"
                 fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
               >
-                {tick.pt.jalaliDate}
+                {tick.coord.pt.jalaliDate}
               </text>
             ))}
           </svg>
