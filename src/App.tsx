@@ -40,6 +40,7 @@ import BrandMark from './components/BrandMark';
 import AdminPanel from './components/AdminPanel';
 import RwaWalletModal from './components/RwaWalletModal';
 import YieldChart from './components/YieldChart';
+import { UsdtStockChart } from './components/UsdtStockChart';
 import {
   ApiError,
   executeBuyOrder,
@@ -135,6 +136,7 @@ export default function App() {
   // Asset Info Modal State
   const [isInfoModalOpen, setIsInfoModalOpen] = useState<boolean>(false);
   const [infoAsset, setInfoAsset] = useState<Asset | null>(null);
+  const [featuredChartAssetId, setFeaturedChartAssetId] = useState<string>('FMELI');
 
   const goTo = (tab: AppTab, options?: { stockId?: string; replace?: boolean }) => {
     setCurrentTabState(tab);
@@ -1591,6 +1593,17 @@ isLoggedIn={isLoggedIn}
                       </div>
                     </div>
                   </article>
+                )}
+
+                {/* Live USDT Stock Chart & PR Media Card */}
+                {assets.length > 0 && (
+                  <UsdtStockChart
+                    assetId={routeStock ? routeStock.id : featuredChartAssetId}
+                    availableAssets={routeStock ? undefined : assets.map(a => ({ id: a.id, faName: a.faName, enName: a.enName }))}
+                    onSelectAsset={routeStock ? undefined : setFeaturedChartAssetId}
+                    lang={lang}
+                    theme={theme}
+                  />
                 )}
 
                 {/* Filter Tags */}
@@ -3433,6 +3446,14 @@ requiredBackingShares() =
 
             {/* Main Info Sections */}
             <div className="space-y-4">
+
+              {/* Live USDT Chart + PR Export inside Asset Info Modal */}
+              <UsdtStockChart
+                assetId={infoAsset.id}
+                lang={lang}
+                theme={theme}
+                compact
+              />
 
               {/* Section 1: Asset Description */}
               <div className={`p-4 md:p-5 rounded-2xl border space-y-2 ${

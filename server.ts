@@ -13,6 +13,11 @@ import { Prisma, PrismaClient } from "@prisma/client";
 import { z, ZodError } from "zod";
 import { getUsdtRialRate } from "./marketRates";
 import {
+  getAssetChartData,
+  normalizeChartRange,
+  renderPrChartCardSvg
+} from "./chartService";
+import {
   computeSamatProofHash,
   createSignedRwaQuote,
   encodeDeployRwaToken,
@@ -1053,6 +1058,76 @@ if (isProduction) app.set("trust proxy", 1);
         success: true,
         asset: serializeAsset(asset)
       });
+    })
+  );
+
+  app.get(
+    "/api/assets/:id/chart",
+    asyncRoute(async (req, res) => {
+      const asset = await prisma.asset.findUnique({
+        where: { id: String(req.params.id).toUpperCase() }
+      });
+
+      if (!asset) {
+        throw new HttpError(404, "ASSET_NOT_FOUND", "Asset not found.");
+      }
+
+      const range = normalizeChartRange(req.query.range);
+      const chart = await getAssetChartData(
+        {
+          id: asset.id,
+          enName: asset.enName,
+          faName: asset.faName,
+          bourseSymbol: asset.bourseSymbol,
+          tsetmcInsCode: asset.tsetmcInsCode,
+          priceUsdt: fromMicros(asset.priceMicros),
+          lastPriceRial: asset.lastPriceRial === null ? null : Number(asset.lastPriceRial)
+        },
+        range,
+        env.TSETMC_PROXY_BASE_URL,
+        env.TSETMC_PROXY_SECRET
+      );
+
+      res.setHeader("Cache-Control", "public, max-age=120");
+      res.json({
+        success: true,
+        chart
+      });
+    })
+  );
+
+  app.get(
+    "/api/assets/:id/chart-card.svg",
+    asyncRoute(async (req, res) => {
+      const asset = await prisma.asset.findUnique({
+        where: { id: String(req.params.id).toUpperCase() }
+      });
+
+      if (!asset) {
+        throw new HttpError(404, "ASSET_NOT_FOUND", "Asset not found.");
+      }
+
+      const range = normalizeChartRange(req.query.range);
+      const chart = await getAssetChartData(
+        {
+          id: asset.id,
+          enName: asset.enName,
+          faName: asset.faName,
+          bourseSymbol: asset.bourseSymbol,
+          tsetmcInsCode: asset.tsetmcInsCode,
+          priceUsdt: fromMicros(asset.priceMicros),
+          lastPriceRial: asset.lastPriceRial === null ? null : Number(asset.lastPriceRial)
+        },
+        range,
+        env.TSETMC_PROXY_BASE_URL,
+        env.TSETMC_PROXY_SECRET
+      );
+
+      const svg = renderPrChartCardSvg(chart);
+      res.setHeader("Content-Type", "image/svg+xml; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=120");
+      res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+      res.send(svg);
     })
   );
 
